@@ -6,6 +6,7 @@ use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Routing\Controller;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 use OcGlobalTech\CashierFiuu\Cashier;
 use OcGlobalTech\CashierFiuu\Events\WebhookHandled;
 use OcGlobalTech\CashierFiuu\Events\WebhookReceived;
@@ -62,7 +63,8 @@ class WebhookController extends Controller
      */
     protected function handle(Request $request): Response
     {
-        $payload = $request->all();
+        // The body only: Fiuu posts, so a query string is somebody else's.
+        $payload = $request->post();
 
         WebhookReceived::dispatch($payload);
 
@@ -71,7 +73,8 @@ class WebhookController extends Controller
         if (! $transaction) {
             $this->log('Fiuu notification for an unknown order.', $payload);
 
-            return $this->respond($payload, 404);
+            // No acknowledgement: the row may not be visible yet, so let Fiuu retry.
+            return new Response('Unknown order.', 404);
         }
 
         if (! $this->fiuu->verifyNotification($payload, $transaction->notificationKey())) {
@@ -94,9 +97,9 @@ class WebhookController extends Controller
         return $this->respond($payload);
     }
 
-    protected function transaction(?string $orderId): ?Transaction
+    protected function transaction(mixed $orderId): ?Transaction
     {
-        if (! $orderId) {
+        if (! is_string($orderId) || $orderId === '') {
             return null;
         }
 
@@ -110,13 +113,13 @@ class WebhookController extends Controller
      *
      * @param  array<string, mixed>  $payload
      */
-    protected function respond(array $payload, int $status = 200): Response
+    protected function respond(array $payload): Response
     {
         if ((string) ($payload['nbcb'] ?? '') === '1') {
-            return new Response(static::ACKNOWLEDGEMENT, $status);
+            return new Response(static::ACKNOWLEDGEMENT);
         }
 
-        return new Response('OK', $status);
+        return new Response('OK');
     }
 
     /**
@@ -125,10 +128,13 @@ class WebhookController extends Controller
     protected function log(string $message, array $payload): void
     {
         if ($channel = config('cashier-fiuu.logger')) {
+            // Anyone can post here, so what they send is kept short.
+            $get = fn (string $field) => is_string($payload[$field] ?? null) ? Str::limit($payload[$field], 64) : null;
+
             Log::channel($channel)->warning($message, [
-                'orderid' => $payload['orderid'] ?? null,
-                'tranID' => $payload['tranID'] ?? null,
-                'status' => $payload['status'] ?? null,
+                'orderid' => $get('orderid'),
+                'tranID' => $get('tranID'),
+                'status' => $get('status'),
             ]);
         }
     }

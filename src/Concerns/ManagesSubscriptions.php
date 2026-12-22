@@ -29,10 +29,11 @@ trait ManagesSubscriptions
     public function subscription(string $type = 'default'): ?Subscription
     {
         // Every hosted-page attempt leaves an incomplete row behind, so an
-        // abandoned retry must not hide the subscription that is paying.
+        // abandoned retry must not hide the subscription that is paying. Once
+        // written off that row is canceled, not incomplete, so valid comes first.
         return $this->subscriptions
             ->where('type', $type)
-            ->sortBy(fn (Subscription $subscription) => $subscription->incomplete())
+            ->sortBy(fn (Subscription $subscription) => [! $subscription->valid(), $subscription->incomplete()])
             ->first();
     }
 

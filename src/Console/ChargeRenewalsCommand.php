@@ -5,6 +5,7 @@ namespace OcGlobalTech\CashierFiuu\Console;
 use Carbon\Carbon;
 use Illuminate\Console\Command;
 use OcGlobalTech\CashierFiuu\Cashier;
+use OcGlobalTech\CashierFiuu\Exceptions\FiuuRequestFailed;
 use OcGlobalTech\CashierFiuu\Subscription;
 use OcGlobalTech\CashierFiuu\Transaction;
 use Throwable;
@@ -43,6 +44,10 @@ class ChargeRenewalsCommand extends Command
 
         (new $model)->newQuery()
             ->dueForRenewal()
+            // One already awaiting Fiuu would only use up the limit.
+            ->whereDoesntHave('transactions', fn ($query) => $query
+                ->where('type', Transaction::TYPE_RECURRING)
+                ->pending())
             ->orderBy('next_billing_at')
             ->limit((int) $this->option('limit'))
             ->get()
@@ -67,7 +72,8 @@ class ChargeRenewalsCommand extends Command
      * A customer who closed the hosted page leaves a row Fiuu may have no
      * record of at all, so requerying it can never resolve it. Left alone it
      * would be polled on every run. Each gets one last requery first, since
-     * the regular pass may never have reached it.
+     * the regular pass may never have reached it, and is kept for the next run
+     * if that gave no answer.
      *
      * A row with a Fiuu ID is one Fiuu took, and a charge against a stored card
      * may have been taken even though its reply was lost. Only Fiuu's own
@@ -89,9 +95,16 @@ class ChargeRenewalsCommand extends Command
             ->limit((int) $this->option('limit'))
             ->get()
             ->each(function (Transaction $transaction) {
-                $this->reconcile($transaction);
+                if (! $this->reconcile($transaction)) {
+                    return;
+                }
 
-                $transaction->settle(Transaction::STATUS_FAILED, [], [], 'Abandoned: Fiuu never confirmed this payment.');
+                // A listener that throws must not stop everyone else's renewal.
+                try {
+                    $transaction->settle(Transaction::STATUS_FAILED, [], [], 'Abandoned: Fiuu never confirmed this payment.');
+                } catch (Throwable $e) {
+                    $this->error("Writing off order {$transaction->order_id} failed: {$e->getMessage()}");
+                }
             });
     }
 
@@ -121,27 +134,43 @@ class ChargeRenewalsCommand extends Command
         // Checkouts are reconciled too: an abandoned hosted page never calls
         // back, and without this its subscription stays incomplete forever.
         // Refunds get their own pass, as they take days and would otherwise
-        // crowd charges out of the batch until those were written off.
+        // crowd charges out of the batch until those were written off. The one
+        // asked about longest ago goes first, so rows Fiuu never answers for
+        // cannot fill the batch on every run.
         foreach ([true, false] as $refunds) {
             (new $model)->newQuery()
                 ->pending()
                 ->where('type', $refunds ? '=' : '!=', Transaction::TYPE_REFUND)
                 ->where('created_at', '<=', $cutoff)
-                ->oldest()
+                ->oldest('updated_at')
                 ->limit((int) $this->option('limit'))
                 ->get()
-                ->each(fn (Transaction $transaction) => $refunds
-                    ? $this->reconcileRefund($transaction)
-                    : $this->reconcile($transaction));
+                ->each(function (Transaction $transaction) use ($refunds) {
+                    $refunds ? $this->reconcileRefund($transaction) : $this->reconcile($transaction);
+
+                    // Through the query: a settlement that failed half way may
+                    // have left the model with changes that must not be saved.
+                    $transaction->newQuery()->whereKey($transaction->getKey())->touch();
+                });
         }
     }
 
-    protected function reconcile(Transaction $transaction): void
+    /**
+     * @return bool whether Fiuu gave an answer and it was dealt with
+     */
+    protected function reconcile(Transaction $transaction): bool
     {
         try {
             $transaction->reconcile();
         } catch (Throwable $e) {
             $this->error("Reconciling order {$transaction->order_id} failed: {$e->getMessage()}");
+
+            // An answer that makes no sense counts: Fiuu may have no record of
+            // the order. Being down does not, and neither does a listener that
+            // threw, as Fiuu may just have said the payment was made.
+            return $e instanceof FiuuRequestFailed && $e->getCode() < 500;
         }
+
+        return true;
     }
 }

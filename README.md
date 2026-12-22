@@ -1006,6 +1006,15 @@ FIUU_SANDBOX_CARD_API_URL=
   and its subscription is not charged again meanwhile.
 - `requery()` and `reconcile()` on a failed payment first ask Fiuu for every
   attempt on the order, so a payment made with a second card is found.
+- A subscription canceled while its renewal is pending stays canceled when Fiuu
+  confirms the charge. The period it paid for becomes the grace period.
+- A renewal for a deleted customer is recorded as failed instead of charging the
+  card the subscription still holds.
+- `quantity()` and `updateQuantity()` throw for anything below 1.
+- A declined `swapAndInvoice()` no longer counts towards `max_retries`.
+- Webhooks read the request body only, and refuse a payload whose `status` is not
+  `00`, `11` or `22` or whose `domain` is not your merchant ID. A notification
+  for an unknown order is no longer acknowledged, so Fiuu sends it again.
 - `void()` throws `FiuuRequestFailed` while a refund of the payment is pending.
 - No migration runs unless you publish it. If you never published them, do so
   now: the file names are the same, so tables you already have are not created

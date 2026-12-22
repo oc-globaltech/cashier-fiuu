@@ -49,7 +49,7 @@ class SettlementTest extends TestCase
         $subscription = $this->subscription();
 
         $subscription->transactions()->create([
-            'user_id' => $subscription->user_id, 'order_id' => 'sub-first', 'type' => Transaction::TYPE_CHECKOUT,
+            'user_id' => $subscription->user_id, 'order_id' => 'sub-'.Str::random(8), 'type' => Transaction::TYPE_CHECKOUT,
             'status' => Transaction::STATUS_PAID, 'amount' => 2900, 'currency' => 'MYR',
         ])->forceFill(['created_at' => now()->subMonth()])->save();
 
@@ -518,6 +518,186 @@ class SettlementTest extends TestCase
         $this->assertTrue($payment->reconcile());
         $this->assertTrue($payment->refresh()->paid());
         $this->assertSame('88002', $payment->fiuu_id);
+    }
+
+    public function test_a_dead_second_checkout_does_not_hide_the_subscription_that_is_paying(): void
+    {
+        $paying = $this->paidSubscription();
+        $this->travel(1)->minutes();
+        $this->subscription(['fiuu_status' => Subscription::STATUS_INCOMPLETE], $paying->owner)->cancelNow();
+
+        $this->assertTrue($paying->owner->fresh()->subscribed());
+        $this->assertTrue($paying->owner->fresh()->subscription()->is($paying));
+    }
+
+    /**
+     * The charge was already on its way, so the period it bought is delivered,
+     * but the customer said stop and nothing may be charged after it.
+     */
+    public function test_a_cancellation_made_while_a_renewal_is_pending_stands(): void
+    {
+        foreach (['cancel', 'cancelNow', 'cancel before the first charge'] as $how) {
+            $subscription = str_ends_with($how, 'charge') ? $this->subscription() : $this->paidSubscription();
+            $renewal = $this->pendingRenewal($subscription);
+
+            $subscription->{Str::before($how, ' ')}();
+            $this->notify($renewal)->assertOk();
+            $subscription->refresh();
+
+            $this->assertTrue($renewal->refresh()->paid(), $how);
+            $this->assertTrue($subscription->canceled(), $how);
+            $this->assertTrue($subscription->onGracePeriod(), $how);
+            $this->assertTrue($subscription->ends_at->equalTo($subscription->next_billing_at), $how);
+        }
+
+        Http::fake();
+        $this->travel(40)->days();
+        $this->artisan('cashier:renew')->assertSuccessful();
+        Http::assertNothingSent();
+    }
+
+    public function test_a_checkout_is_not_written_off_while_fiuu_is_down(): void
+    {
+        $payment = $this->createUser()->checkout(2900)->transaction();
+        $status = 503;
+
+        Http::fake(['*' => function () use (&$status) {
+            return Http::response('', $status);
+        }]);
+
+        $this->travel(2)->days();
+        $this->artisan('cashier:renew')->assertSuccessful();
+        $this->assertTrue($payment->refresh()->pending());
+
+        $status = 200;
+        $this->artisan('cashier:renew')->assertSuccessful();
+        $this->assertTrue($payment->refresh()->failed());
+    }
+
+    /**
+     * The settlement rolled back, but Fiuu has said the money was taken.
+     */
+    public function test_a_paid_checkout_is_not_written_off_when_a_listener_throws(): void
+    {
+        $payment = $this->createUser()->checkout(2900)->transaction();
+
+        Http::fake(['*' => Http::response(['VrfKey' => md5(
+            '29.00top-secret-keyACME'.$payment->order_id.'00'
+        )] + $this->requeryReply($payment, '00'))]);
+        Event::listen(PaymentSucceeded::class, fn () => throw new \RuntimeException('broken listener'));
+
+        $this->travel(2)->days();
+        $this->artisan('cashier:renew')->assertSuccessful();
+
+        $this->assertTrue($payment->refresh()->pending());
+    }
+
+    public function test_a_listener_that_throws_on_a_write_off_does_not_stop_renewals(): void
+    {
+        $due = $this->paidSubscription();
+        $payment = $this->createUser(['email' => 'other@example.com'])->checkout(2900)->transaction();
+
+        Event::listen(PaymentFailed::class, fn () => throw new \RuntimeException('broken listener'));
+        Http::fake([
+            '*Recurring*' => Http::response([['status' => 'accepted', 'tranID' => 1]]),
+            '*' => Http::response(['StatCode' => 'unsigned']),
+        ]);
+
+        $this->travel(2)->days();
+        $this->artisan('cashier:renew')->assertSuccessful();
+
+        $this->assertTrue($payment->refresh()->pending());
+        $this->assertTrue($due->hasPendingPayment());
+    }
+
+    /**
+     * Fiuu never answers for the first one, which must not cost the second its turn.
+     */
+    public function test_a_payment_fiuu_never_answers_for_does_not_fill_the_batch(): void
+    {
+        $stuck = $this->pendingRenewal($this->subscription());
+        $this->travel(1)->minutes();
+        $other = $this->pendingRenewal(
+            $this->subscription([], $this->createUser(['email' => 'other@example.com', 'fiuu_token' => 'tok_9'])),
+            ['fiuu_id' => '77002']
+        );
+
+        Http::fake(fn ($request) => $request['txID'] === '77002'
+            ? Http::response(['TranID' => '77002', 'VrfKey' => md5('29.00top-secret-keyACME7700200')] + $this->requeryReply($other, '00'))
+            : Http::response('', 503));
+
+        $this->travel(3)->hours();
+        $this->artisan('cashier:renew', ['--limit' => 1])->assertSuccessful();
+        $this->travel(1)->minutes();
+        $this->artisan('cashier:renew', ['--limit' => 1])->assertSuccessful();
+
+        $this->assertTrue($stuck->refresh()->pending());
+        $this->assertTrue($other->refresh()->paid());
+    }
+
+    public function test_a_subscription_awaiting_fiuu_does_not_use_up_the_limit(): void
+    {
+        $this->pendingRenewal($this->subscription(['next_billing_at' => now()->subDays(2)]));
+        $waiting = $this->subscription([], $this->createUser(['email' => 'other@example.com', 'fiuu_token' => 'tok_9']));
+
+        Http::fake(['*' => Http::response([['status' => 'accepted', 'tranID' => 1]])]);
+
+        $this->artisan('cashier:renew', ['--limit' => 1])->assertSuccessful();
+
+        $this->assertTrue($waiting->hasPendingPayment());
+    }
+
+    public function test_a_deleted_customers_card_is_not_charged(): void
+    {
+        config()->set('cashier-fiuu.max_retries', 1);
+        Http::fake();
+
+        $subscription = $this->paidSubscription();
+        $subscription->owner->delete();
+
+        $this->artisan('cashier:renew')->assertSuccessful();
+
+        Http::assertNothingSent();
+        $this->assertTrue($subscription->refresh()->ended());
+    }
+
+    public function test_declined_plan_changes_do_not_use_up_the_renewal_retries(): void
+    {
+        $subscription = $this->paidSubscription();
+        Http::fake(['*' => Http::response([['status' => 'failed', 'reason' => 'Do not honour']])]);
+
+        $subscription->swapAndInvoice('enterprise', 9900);
+        $subscription->swapAndInvoice('enterprise', 9900);
+        $this->artisan('cashier:renew')->assertSuccessful();
+
+        $this->assertSame(1, $subscription->consecutiveFailures());
+        $this->assertTrue($subscription->refresh()->pastDue());
+    }
+
+    public function test_a_quantity_below_one_is_refused(): void
+    {
+        $subscription = $this->subscription();
+
+        foreach ([
+            fn () => $subscription->updateQuantity(0),
+            fn () => $subscription->incrementQuantity(-1),
+            fn () => $subscription->owner->newSubscription('default', 'pro')->quantity(0),
+        ] as $change) {
+            try {
+                $change();
+                $this->fail('A quantity below one was accepted.');
+            } catch (\InvalidArgumentException) {
+            }
+        }
+
+        $this->assertSame(1, $subscription->refresh()->quantity);
+    }
+
+    public function test_a_zero_interval_count_still_moves_the_billing_date_on(): void
+    {
+        $subscription = $this->subscription()->swap('pro', 2900, ['interval_count' => 0]);
+
+        $this->assertTrue($subscription->addInterval(now())->isFuture());
     }
 
     public function test_an_accepted_charge_fiuu_says_failed_is_failed(): void

@@ -8,7 +8,7 @@ class FiuuRequestFailed extends Exception
 {
     public static function status(int $status, string $body): static
     {
-        return new static("Fiuu returned HTTP {$status}: {$body}");
+        return new static("Fiuu returned HTTP {$status}: {$body}", $status);
     }
 
     public static function unverifiable(string $orderId): static

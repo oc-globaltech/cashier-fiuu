@@ -226,9 +226,16 @@ class Transaction extends Model
 
             $this->markAsPaid($payload);
 
-            if ($subscription = $this->subscription) {
-                $subscription->hasBegun($this)
-                    ? $subscription->recordSuccessfulPayment($this)
+            /** @var Subscription|null $subscription */
+            $subscription = $this->subscription;
+
+            if ($subscription) {
+                // A pending renewal's subscription can only have been canceled
+                // on purpose. A hosted page paid after canceling is a new choice.
+                $canceled = $this->type === static::TYPE_RECURRING && $subscription->canceled();
+
+                $canceled || $subscription->hasBegun($this)
+                    ? $subscription->recordSuccessfulPayment($this, $canceled)
                     : $subscription->recordFirstPayment($this);
             }
 

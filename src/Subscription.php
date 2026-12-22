@@ -295,7 +295,8 @@ class Subscription extends Model
      */
     public function addInterval(CarbonInterface $date): CarbonInterface
     {
-        return $date->copy()->add($this->interval, $this->interval_count);
+        // At least one: a zero would have advanceBillingPeriod() loop forever.
+        return $date->copy()->add($this->interval, max(1, (int) $this->interval_count));
     }
 
     /*
@@ -435,6 +436,12 @@ class Subscription extends Model
 
     public function updateQuantity(int $quantity): static
     {
+        // Nothing to charge means no renewal is ever attempted, so the
+        // subscription would stay valid for free. Cancel it instead.
+        if ($quantity < 1) {
+            throw new \InvalidArgumentException('A subscription needs a quantity of at least 1.');
+        }
+
         $this->forceFill(['quantity' => $quantity])->save();
 
         return $this;
@@ -544,9 +551,9 @@ class Subscription extends Model
      * until the callback arrives. It is only marked paid, and the billing
      * period only advanced, once Fiuu confirms.
      *
-     * With no card on file the charge is recorded as failed, not thrown, so
-     * it counts towards max_retries and the subscription lapses rather than
-     * staying valid unbilled.
+     * With no card on file, or no customer any more, the charge is recorded as
+     * failed, not thrown, so it counts towards max_retries and the subscription
+     * lapses rather than staying valid unbilled.
      *
      * @param  array<string, mixed>  $payload  Stored on the transaction
      *
@@ -616,7 +623,14 @@ class Subscription extends Model
         }
 
         $owner = $this->owner;
-        $token = $this->fiuu_token ?: $owner?->fiuu_token;
+
+        // The subscription keeps its own copy of the card, which would go on
+        // being charged after the customer was deleted.
+        if (! $owner) {
+            return $this->failCharge($transaction, [], 'The customer no longer exists.');
+        }
+
+        $token = $this->fiuu_token ?: $owner->fiuu_token;
 
         if (! $token) {
             return $this->failCharge($transaction, [], 'No payment method is on file.');
@@ -629,9 +643,9 @@ class Subscription extends Model
             'order_id' => $transaction->order_id,
             'currency' => $this->currency,
             'amount' => $fiuu->formatAmount($amount),
-            'name' => $owner?->fiuuName(),
-            'email' => $owner?->fiuuEmail(),
-            'mobile' => $owner?->fiuuPhone(),
+            'name' => $owner->fiuuName(),
+            'email' => $owner->fiuuEmail(),
+            'mobile' => $owner->fiuuPhone(),
             'description' => $this->plan,
             'customer_id' => (string) $this->getAttribute($this->owner()->getForeignKeyName()),
         ]]);
@@ -713,9 +727,26 @@ class Subscription extends Model
 
     /**
      * Record that a charge for this subscription has been confirmed by Fiuu.
+     *
+     * @param  bool  $keepCancellation  the customer canceled while the charge was
+     *                                  pending: the period it paid for is theirs,
+     *                                  but nothing is charged after it
      */
-    public function recordSuccessfulPayment(Transaction $transaction): static
+    public function recordSuccessfulPayment(Transaction $transaction, bool $keepCancellation = false): static
     {
+        if ($keepCancellation) {
+            $this->advanceBillingPeriod();
+
+            if (! $this->ends_at || $this->ends_at->lt($this->next_billing_at)) {
+                $this->forceFill(['ends_at' => $this->next_billing_at])->save();
+            }
+
+            event(new Events\SubscriptionRenewed($this, $transaction));
+            event(new Events\SubscriptionPaymentSucceeded($this, $transaction));
+
+            return $this;
+        }
+
         // A charge written off and then confirmed after all took the money,
         // so the subscription it ended comes back. A cancellation still in
         // its grace period is the customer's own and stands.
@@ -783,7 +814,9 @@ class Subscription extends Model
     }
 
     /**
-     * Count the charges refused since this subscription last took money.
+     * Count the renewals refused since this subscription last took money.
+     *
+     * A declined plan change is not one: the period was already paid for.
      */
     public function consecutiveFailures(): int
     {
@@ -796,6 +829,8 @@ class Subscription extends Model
             ->where('type', Transaction::TYPE_RECURRING)
             ->failed()
             ->when($paidAt, fn ($query) => $query->where('created_at', '>', $paidAt))
+            ->get()
+            ->reject(fn (Transaction $transaction) => isset($transaction->payload['swap_from']))
             ->count();
     }
 

@@ -112,6 +112,10 @@ class SubscriptionBuilder
 
     public function quantity(int $quantity): static
     {
+        if ($quantity < 1) {
+            throw new \InvalidArgumentException('A subscription needs a quantity of at least 1.');
+        }
+
         $this->quantity = $quantity;
 
         return $this;

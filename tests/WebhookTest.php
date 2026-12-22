@@ -246,4 +246,53 @@ class WebhookTest extends TestCase
         $this->assertTrue($subscription->onTrial());
         $this->assertTrue($trialEndsAt->equalTo($subscription->next_billing_at));
     }
+
+    /**
+     * Fiuu joins the signed fields without a separator, so "00" + "ACME" has
+     * the same signature as "0" + "0ACME".
+     */
+    public function test_a_signed_success_cannot_be_replayed_as_a_failure(): void
+    {
+        $transaction = $this->createUser()->checkout(2900)->transaction();
+        $genuine = $this->payload($transaction);
+        $forged = ['status' => '0', 'domain' => '0ACME', 'paydate' => '2024-01-01 12:00:0'] + $genuine;
+
+        $this->assertSame($genuine['skey'], app(Fiuu::class)->notificationSkey($forged, 'secret'));
+
+        $this->post(route('cashier.notify'), $forged)->assertForbidden();
+        $this->assertTrue($transaction->refresh()->pending());
+
+        $this->post(route('cashier.notify'), ['domain' => 'acme', 'skey' => ''] + $genuine)->assertForbidden();
+        $this->post(route('cashier.notify'), $genuine)->assertOk();
+        $this->assertTrue($transaction->refresh()->paid());
+    }
+
+    public function test_fields_in_the_query_string_are_ignored(): void
+    {
+        $transaction = $this->createUser()->checkout(2900)->transaction();
+
+        $this->post(
+            route('cashier.notify').'?'.http_build_query(['extraP' => ['token' => 'tok_chosen']]),
+            $this->payload($transaction)
+        )->assertOk();
+
+        $this->assertTrue($transaction->refresh()->paid());
+        $this->assertNull($transaction->owner->fresh()->fiuu_token);
+    }
+
+    public function test_an_unknown_order_is_not_acknowledged_and_is_logged_briefly(): void
+    {
+        config()->set('cashier-fiuu.logger', 'stack');
+        \Illuminate\Support\Facades\Log::shouldReceive('channel')->andReturnSelf();
+        \Illuminate\Support\Facades\Log::shouldReceive('warning')->twice()->withArgs(
+            fn ($message, $context) => strlen((string) $context['orderid']) < 100 && $context['tranID'] === null
+        );
+
+        foreach ([str_repeat('x', 5000), ['a', 'list']] as $orderId) {
+            $response = $this->post(route('cashier.callback'), ['orderid' => $orderId, 'nbcb' => '1', 'tranID' => ['1']]);
+
+            $response->assertNotFound();
+            $this->assertStringNotContainsString(WebhookController::ACKNOWLEDGEMENT, $response->getContent());
+        }
+    }
 }

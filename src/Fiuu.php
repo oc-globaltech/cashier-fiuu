@@ -115,6 +115,15 @@ class Fiuu
             return false;
         }
 
+        // Fiuu signs the fields joined without a separator, so characters can
+        // be moved between neighbours: "00" + "ACME" is also "0" + "0ACME",
+        // which would turn a signed success into a failure.
+        if (! in_array($payload['status'] ?? null, ['00', '11', '22'], true)
+            || ! is_string($payload['domain'] ?? null)
+            || strcasecmp($payload['domain'], $this->merchantId()) !== 0) {
+            return false;
+        }
+
         return hash_equals($this->notificationSkey($payload, $key), $signature);
     }
 

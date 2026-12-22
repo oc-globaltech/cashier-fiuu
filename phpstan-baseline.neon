@@ -49,6 +49,12 @@ parameters:
 			path: src/Checkout.php
 
 		-
+			message: '#^Call to an undefined method Illuminate\\Database\\Eloquent\\Builder\<Illuminate\\Database\\Eloquent\\Model\>\:\:pending\(\)\.$#'
+			identifier: method.notFound
+			count: 1
+			path: src/Console/ChargeRenewalsCommand.php
+
+		-
 			message: '#^Unsafe usage of new static\(\)\.$#'
 			identifier: new.static
 			count: 3
@@ -225,7 +231,7 @@ parameters:
 		-
 			message: '#^Parameter \#1 \$transaction of method OcGlobalTech\\CashierFiuu\\Subscription\:\:failCharge\(\) expects OcGlobalTech\\CashierFiuu\\Transaction, Illuminate\\Database\\Eloquent\\Model given\.$#'
 			identifier: argument.type
-			count: 2
+			count: 3
 			path: src/Subscription.php
 
 		-
@@ -259,12 +265,6 @@ parameters:
 			path: src/Transaction.php
 
 		-
-			message: '#^Call to an undefined method Illuminate\\Database\\Eloquent\\Model\:\:hasBegun\(\)\.$#'
-			identifier: method.notFound
-			count: 1
-			path: src/Transaction.php
-
-		-
 			message: '#^Call to an undefined method Illuminate\\Database\\Eloquent\\Model\:\:markAsFailed\(\)\.$#'
 			identifier: method.notFound
 			count: 1
@@ -272,18 +272,6 @@ parameters:
 
 		-
 			message: '#^Call to an undefined method Illuminate\\Database\\Eloquent\\Model\:\:recordFailedPayment\(\)\.$#'
-			identifier: method.notFound
-			count: 1
-			path: src/Transaction.php
-
-		-
-			message: '#^Call to an undefined method Illuminate\\Database\\Eloquent\\Model\:\:recordFirstPayment\(\)\.$#'
-			identifier: method.notFound
-			count: 1
-			path: src/Transaction.php
-
-		-
-			message: '#^Call to an undefined method Illuminate\\Database\\Eloquent\\Model\:\:recordSuccessfulPayment\(\)\.$#'
 			identifier: method.notFound
 			count: 1
 			path: src/Transaction.php
@@ -343,7 +331,7 @@ parameters:
 			path: tests/TestCase.php
 
 		-
-			message: '#^Parameter \#1 \$callback of method Illuminate\\Support\\Collection\<int,Illuminate\\Database\\Eloquent\\Model\>\:\:sortBy\(\) expects array\<array\{string, ''asc''\|''desc''\|SortDirection\}\|\(callable\(Illuminate\\Database\\Eloquent\\Model, Illuminate\\Database\\Eloquent\\Model\)\: mixed\)\|\(callable\(Illuminate\\Database\\Eloquent\\Model, int\)\: mixed\)\|string\>\|\(callable\(Illuminate\\Database\\Eloquent\\Model, int\)\: mixed\)\|int\|string, Closure\(OcGlobalTech\\CashierFiuu\\Subscription\)\: bool given\.$#'
+			message: '#^Parameter \#1 \$callback of method Illuminate\\Support\\Collection\<int,Illuminate\\Database\\Eloquent\\Model\>\:\:sortBy\(\) expects array\<array\{string, ''asc''\|''desc''\|SortDirection\}\|\(callable\(Illuminate\\Database\\Eloquent\\Model, Illuminate\\Database\\Eloquent\\Model\)\: mixed\)\|\(callable\(Illuminate\\Database\\Eloquent\\Model, int\)\: mixed\)\|string\>\|\(callable\(Illuminate\\Database\\Eloquent\\Model, int\)\: mixed\)\|int\|string, Closure\(OcGlobalTech\\CashierFiuu\\Subscription\)\: array\{bool, bool\} given\.$#'
 			identifier: argument.type
 			count: 1
 			path: tests/TestCase.php
