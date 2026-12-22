@@ -179,6 +179,9 @@ class Transaction extends Model
      * back to pending for Fiuu's retry. A paid row is final: money comes back
      * through a refund or void, never a late failure notice.
      *
+     * A payment confirmed after it was recorded as failed is only recorded and
+     * announced: the subscription was already ended or billed again without it.
+     *
      * Listeners run inside the transaction; one that throws undoes the
      * transition. Queue slow fulfilment work rather than doing it inline.
      *
@@ -207,6 +210,14 @@ class Transaction extends Model
                 $this->subscription?->recordFailedPayment($this);
 
                 Events\PaymentFailed::dispatch($this);
+
+                return true;
+            }
+
+            if ($this->failed()) {
+                $this->markAsPaid($payload);
+
+                Events\PaymentPaidLate::dispatch($this);
 
                 return true;
             }

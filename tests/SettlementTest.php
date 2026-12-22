@@ -6,6 +6,8 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use OcGlobalTech\CashierFiuu\Cashier;
+use OcGlobalTech\CashierFiuu\Events\PaymentPaidLate;
+use OcGlobalTech\CashierFiuu\Events\PaymentSucceeded;
 use OcGlobalTech\CashierFiuu\Events\SubscriptionRenewed;
 use OcGlobalTech\CashierFiuu\Exceptions\IncompletePayment;
 use OcGlobalTech\CashierFiuu\Exceptions\SubscriptionUpdateFailure;
@@ -130,24 +132,6 @@ class SettlementTest extends TestCase
         Http::assertNothingSent();
         $this->assertTrue($subscription->refresh()->ended());
         $this->assertFalse($user->refresh()->subscribed());
-    }
-
-    public function test_a_late_trial_payment_revives_the_subscription_with_its_billing_date(): void
-    {
-        $user = $this->createUser();
-
-        $transaction = $user->newSubscription('default', 'pro')->price(2900)->monthly()
-            ->trialDays(14)->checkout()->transaction();
-
-        $this->notify($transaction, '11')->assertOk();
-        $this->assertNull($transaction->subscription->refresh()->next_billing_at);
-
-        $this->notify($transaction, '00')->assertOk();
-
-        $subscription = $transaction->subscription->refresh();
-
-        $this->assertTrue($subscription->active());
-        $this->assertEquals($subscription->trial_ends_at, $subscription->next_billing_at);
     }
 
     public function test_an_unpaid_trial_cannot_be_canceled_and_resumed_into_access(): void
@@ -348,8 +332,10 @@ class SettlementTest extends TestCase
         $this->assertFalse($subscription->pastDue());
     }
 
-    public function test_a_payment_confirmed_after_the_write_off_revives_the_subscription(): void
+    public function test_a_payment_confirmed_after_the_write_off_is_recorded_but_renews_nothing(): void
     {
+        Event::fake([PaymentPaidLate::class, PaymentSucceeded::class, SubscriptionRenewed::class]);
+
         $subscription = $this->paidSubscription();
         $renewal = $this->pendingRenewal($subscription);
 
@@ -357,13 +343,48 @@ class SettlementTest extends TestCase
         $renewal->settle(Transaction::STATUS_FAILED, [], [], 'Abandoned');
         $this->assertTrue($subscription->refresh()->ended());
 
+        $this->notify($renewal, '00', ['extraP' => '{"token":"tok_late"}'])->assertOk();
         $this->notify($renewal)->assertOk();
 
-        $subscription->refresh();
+        $this->assertTrue($renewal->refresh()->paid());
+        $this->assertTrue($subscription->refresh()->ended());
+        $this->assertSame('tok_123', $subscription->fiuu_token);
 
-        $this->assertTrue($subscription->valid());
-        $this->assertTrue($subscription->next_billing_at->isFuture());
-        $this->assertTrue($subscription->owner->subscribed());
+        Event::assertDispatchedTimes(PaymentPaidLate::class, 1);
+        Event::assertDispatched(PaymentPaidLate::class, fn (PaymentPaidLate $event) => $event->transaction->is($renewal));
+        Event::assertNotDispatched(PaymentSucceeded::class);
+        Event::assertNotDispatched(SubscriptionRenewed::class);
+    }
+
+    /**
+     * cashier:renew holds rows it loaded before a webhook refused them.
+     */
+    public function test_a_payment_failed_by_another_process_is_still_late(): void
+    {
+        Event::fake([PaymentPaidLate::class, PaymentSucceeded::class]);
+
+        $renewal = $this->pendingRenewal($this->subscription());
+        $stale = Transaction::find($renewal->id);
+
+        $this->notify($renewal, '11')->assertOk();
+
+        $this->assertTrue($stale->pending());
+        $this->assertTrue($stale->settle(Transaction::STATUS_PAID));
+
+        Event::assertDispatched(PaymentPaidLate::class);
+        Event::assertNotDispatched(PaymentSucceeded::class);
+    }
+
+    public function test_a_late_first_payment_does_not_start_the_subscription(): void
+    {
+        $transaction = $this->createUser()->newSubscription('default', 'pro')->price(2900)->monthly()
+            ->checkout()->transaction();
+
+        $this->notify($transaction, '11')->assertOk();
+        $this->notify($transaction)->assertOk();
+
+        $this->assertTrue($transaction->refresh()->paid());
+        $this->assertFalse($transaction->subscription->refresh()->valid());
     }
 
     public function test_a_renewal_paid_during_the_grace_period_keeps_the_cancellation(): void

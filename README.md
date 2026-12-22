@@ -697,6 +697,7 @@ $invoice = $user->invoiceFor('Annual conference ticket', 5000);
 | `WebhookHandled` | A verified notification has been applied. |
 | `PaymentSucceeded` | Fiuu confirmed a payment. |
 | `PaymentFailed` | Fiuu refused a payment. |
+| `PaymentPaidLate` | Fiuu took the money for a payment already recorded as failed. See [Late payments](#late-payments). |
 | `SubscriptionCreated` | A subscription record was created. |
 | `SubscriptionRenewed` | A subscription's payment cleared and its period advanced. |
 | `SubscriptionPaymentSucceeded` | A subscription payment cleared (distinct from one-off charges). |
@@ -713,6 +714,30 @@ Event::listen(function (PaymentFailed $event) {
     $event->transaction->owner->notify(new PaymentProblem($event->transaction));
 });
 ```
+
+### Late payments
+
+Fiuu can confirm a payment after it was recorded as failed: the customer
+retried a declined card on the same order, or the confirmation came after the
+payment was written off. The transaction becomes `paid` and `PaymentPaidLate`
+fires in place of `PaymentSucceeded`. No subscription starts or renews and no
+card is stored, because the subscription may have ended or been billed again.
+One that is past due stays due, so the next `cashier:renew` charges it again.
+
+**Listen for it: you hold money for something not delivered.** Refund it, or
+deliver after all:
+
+```php
+use OcGlobalTech\CashierFiuu\Events\PaymentPaidLate;
+
+Event::listen(function (PaymentPaidLate $event) {
+    RefundLatePayment::dispatch($event->transaction)->afterCommit();
+});
+```
+
+`$subscription->recordFirstPayment($transaction)` and
+`recordSuccessfulPayment($transaction)` start or renew the subscription, as
+1.x did.
 
 ## Testing
 
@@ -879,6 +904,12 @@ FIUU_SANDBOX_RECURRING_URL=
 FIUU_SANDBOX_CARD_URL=
 FIUU_SANDBOX_CARD_API_URL=
 ```
+
+## Upgrading to 2.0
+
+- A payment confirmed after it was recorded as failed fires `PaymentPaidLate`,
+  not `PaymentSucceeded`, and no longer starts, renews or revives its
+  subscription. See [Late payments](#late-payments).
 
 ## Upgrading to 1.3.2
 
