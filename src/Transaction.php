@@ -524,19 +524,40 @@ class Transaction extends Model
 
         $amount = $fiuu->formatAmount($this->amount);
 
+        // A refused attempt leaves its ID on the row, but the customer may have
+        // paid the same order with another card since, under a new ID.
+        $transactionId = ($this->failed() ? $this->paidAttempt() : null) ?? $this->fiuu_id;
+
         // A payment that never reported back has no transaction ID, so the
         // order ID is the only handle we have left on it.
-        $byOrderId = ! $this->fiuu_id;
+        $byOrderId = ! $transactionId;
 
         $result = $byOrderId
             ? $fiuu->queryByOrderId((string) $this->order_id, $amount)
-            : $fiuu->requery((string) $this->fiuu_id, $amount);
+            : $fiuu->requery((string) $transactionId, $amount);
 
         if (! $fiuu->verifyRequery($result, $byOrderId)) {
             throw FiuuRequestFailed::unverifiable((string) $this->order_id);
         }
 
         return $result;
+    }
+
+    /**
+     * The transaction ID of a successful attempt on this order, if there is one.
+     *
+     * Fiuu does not sign this list, so it only says which transaction to ask
+     * about. The signed requery of that one decides.
+     */
+    protected function paidAttempt(): ?string
+    {
+        $attempts = app(Fiuu::class)->queryOrderAttempts((string) $this->order_id);
+
+        $paid = collect($attempts)->first(fn ($attempt) => is_array($attempt)
+            && ($attempt['StatCode'] ?? null) === '00'
+            && ! empty($attempt['TranID']));
+
+        return $paid ? (string) $paid['TranID'] : null;
     }
 
     /**

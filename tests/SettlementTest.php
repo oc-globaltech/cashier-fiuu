@@ -455,6 +455,71 @@ class SettlementTest extends TestCase
         $this->assertSame(1, $subscription->transactions()->where('type', Transaction::TYPE_RECURRING)->count());
     }
 
+    /**
+     * The reply was lost, so there is no transaction ID, but Fiuu may have it.
+     */
+    public function test_a_charge_whose_reply_was_lost_is_not_written_off_or_charged_again(): void
+    {
+        $subscription = $this->paidSubscription();
+        $sent = 0;
+        $down = true;
+
+        Http::fake(['*' => function ($request) use (&$sent, &$down, $subscription) {
+            if (str_contains($request->url(), 'Recurring')) {
+                $sent++;
+            }
+
+            if ($down) {
+                throw new \Illuminate\Http\Client\ConnectionException('timed out');
+            }
+
+            $renewal = $subscription->transactions()->where('type', Transaction::TYPE_RECURRING)->sole();
+
+            return Http::response(['OrderID' => $renewal->order_id, 'VrfKey' => md5(
+                '29.00top-secret-keyACME'.$renewal->order_id.'00'
+            )] + $this->requeryReply($renewal, '00'));
+        }]);
+
+        $this->artisan('cashier:renew')->assertSuccessful();
+        $renewal = $subscription->transactions()->where('type', Transaction::TYPE_RECURRING)->sole();
+        $this->assertNull($renewal->fiuu_id);
+
+        $this->travel(2)->days();
+        $this->artisan('cashier:renew')->assertSuccessful();
+
+        $this->assertTrue($renewal->refresh()->pending());
+        $this->assertSame(1, $sent);
+
+        $down = false;
+        $this->artisan('cashier:renew')->assertSuccessful();
+
+        $this->assertTrue($renewal->refresh()->paid());
+        $this->assertSame(1, $sent);
+    }
+
+    /**
+     * A declined card leaves its transaction ID on the row; the second card
+     * paid under another one.
+     */
+    public function test_a_failed_payment_is_requeried_by_the_attempt_that_paid(): void
+    {
+        $payment = $this->createUser()->checkout(2900)->transaction();
+        $payment->markAsFailed(['tranID' => '88001'], 'Declined');
+
+        Http::fake([
+            '*/q_oid_batch.php' => Http::response([
+                ['TranID' => '88001', 'StatCode' => '11'], ['TranID' => '88002', 'StatCode' => '00'],
+            ]),
+            '*/q_by_tid.php' => fn ($request) => Http::response(['TranID' => $request['txID'], 'VrfKey' => md5(
+                '29.00top-secret-keyACME'.$request['txID'].'00'
+            )] + $this->requeryReply($payment, '00')),
+        ]);
+
+        $this->assertTrue($payment->reconcile());
+        $this->assertTrue($payment->refresh()->paid());
+        $this->assertSame('88002', $payment->fiuu_id);
+    }
+
     public function test_an_accepted_charge_fiuu_says_failed_is_failed(): void
     {
         $renewal = $this->pendingRenewal($this->subscription(['next_billing_at' => now()->addMonth()]));

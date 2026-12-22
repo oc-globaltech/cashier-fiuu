@@ -124,6 +124,7 @@ Cashier Fiuu follows semantic versioning. Releases are tagged `v1.3.2`, and each
 
 | Branch | Latest release | Laravel |
 | ------ | -------------- | ------- |
+| `2.0`  | not released   | 10 - 13 |
 | `1.4`  | not released   | 10 - 13 |
 | `1.3`  | `v1.3.2`       | 10 - 13 |
 | `1.2`  | `v1.2.0`       | 10 - 13 |
@@ -133,7 +134,7 @@ Cashier Fiuu follows semantic versioning. Releases are tagged `v1.3.2`, and each
 Requiring `^1.0` picks up every 1.x release, which is what you want. Composer resolves from the tags, so the branch names only matter if you track unreleased work:
 
 ```bash
-composer require oc-globaltech/cashier-fiuu:1.4.x-dev
+composer require oc-globaltech/cashier-fiuu:2.0.x-dev
 ```
 
 That needs `"minimum-stability": "dev"` and `"prefer-stable": true` in your application, and it moves under you. Pin a tag for anything you deploy.
@@ -1000,9 +1001,11 @@ FIUU_SANDBOX_CARD_API_URL=
   `CASHIER_LOGGER` to `FIUU_PATH`, `FIUU_CURRENCY`, `FIUU_CURRENCY_LOCALE` and
   `FIUU_LOGGER`. If you changed the path and miss this, the webhook moves back
   to `/fiuu` and Fiuu's notices get a 404.
-- `cashier:renew` no longer writes off a charge that Fiuu accepted. It stays
-  pending until Fiuu says how it ended, and its subscription is not charged
-  again meanwhile.
+- `cashier:renew` no longer writes off a charge against a stored card, even one
+  whose reply from Fiuu was lost. It stays pending until Fiuu says how it ended,
+  and its subscription is not charged again meanwhile.
+- `requery()` and `reconcile()` on a failed payment first ask Fiuu for every
+  attempt on the order, so a payment made with a second card is found.
 - `void()` throws `FiuuRequestFailed` while a refund of the payment is pending.
 - No migration runs unless you publish it. If you never published them, do so
   now: the file names are the same, so tables you already have are not created

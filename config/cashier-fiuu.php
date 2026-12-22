@@ -258,8 +258,8 @@ return [
     | as abandoned. A hosted page session dies within minutes, so a day is
     | generous. Without this, a customer who closes the tab leaves a row that
     | is requeried on every run forever, and Fiuu only keeps order lookups for
-    | seven days anyway. A charge Fiuu accepted is never written off: only
-    | Fiuu's own answer ends it.
+    | seven days anyway. A charge against a stored card is never written off,
+    | as Fiuu may have taken it: only Fiuu's own answer ends it.
     |
     */
 

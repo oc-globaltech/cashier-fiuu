@@ -66,12 +66,13 @@ class ChargeRenewalsCommand extends Command
      *
      * A customer who closed the hosted page leaves a row Fiuu may have no
      * record of at all, so requerying it can never resolve it. Left alone it
-     * would be polled on every run, and a stuck recurring row would hold the
-     * renewal lock open forever. Each gets one last requery first, since the
-     * regular pass may never have reached it.
+     * would be polled on every run. Each gets one last requery first, since
+     * the regular pass may never have reached it.
      *
-     * A row with a Fiuu ID is one Fiuu took, so only Fiuu's own answer ends it:
-     * failing it here would charge the customer again for money already taken.
+     * A row with a Fiuu ID is one Fiuu took, and a charge against a stored card
+     * may have been taken even though its reply was lost. Only Fiuu's own
+     * answer ends those: failing one on a guess would charge the customer again
+     * for money already taken. Holding the renewal back is the safer mistake.
      */
     protected function writeOffAbandoned(): void
     {
@@ -81,7 +82,7 @@ class ChargeRenewalsCommand extends Command
 
         (new $model)->newQuery()
             ->pending()
-            ->where('type', '!=', Transaction::TYPE_REFUND)
+            ->whereNotIn('type', [Transaction::TYPE_REFUND, Transaction::TYPE_RECURRING, Transaction::TYPE_CHARGE])
             ->whereNull('fiuu_id')
             ->where('created_at', '<=', $cutoff)
             ->oldest()
