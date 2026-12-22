@@ -6,6 +6,8 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use OcGlobalTech\CashierFiuu\Cashier;
+use OcGlobalTech\CashierFiuu\Events\FailureReportedAfterPaid;
+use OcGlobalTech\CashierFiuu\Events\PaymentFailed;
 use OcGlobalTech\CashierFiuu\Events\PaymentPaidLate;
 use OcGlobalTech\CashierFiuu\Events\PaymentSucceeded;
 use OcGlobalTech\CashierFiuu\Events\SubscriptionRenewed;
@@ -257,6 +259,8 @@ class SettlementTest extends TestCase
 
     public function test_an_abandoned_charge_fiuu_did_take_is_settled_not_written_off(): void
     {
+        Event::fake([FailureReportedAfterPaid::class]);
+
         $renewal = $this->pendingRenewal($this->subscription());
 
         Http::fake(['*' => Http::response($this->requeryReply($renewal, '00'))]);
@@ -266,6 +270,7 @@ class SettlementTest extends TestCase
         $this->artisan('cashier:renew')->assertSuccessful();
 
         $this->assertTrue($renewal->refresh()->paid());
+        Event::assertNotDispatched(FailureReportedAfterPaid::class);
     }
 
     public function test_a_webhook_and_a_requery_for_one_payment_advance_the_period_once(): void
@@ -321,6 +326,8 @@ class SettlementTest extends TestCase
 
     public function test_a_stale_failure_notice_does_not_undo_a_paid_renewal(): void
     {
+        Event::fake([FailureReportedAfterPaid::class]);
+
         $subscription = $this->subscription();
         $renewal = $this->pendingRenewal($subscription);
 
@@ -330,6 +337,55 @@ class SettlementTest extends TestCase
         $this->assertTrue($renewal->refresh()->paid());
         $this->assertTrue($subscription->refresh()->active());
         $this->assertFalse($subscription->pastDue());
+
+        Event::assertDispatchedTimes(FailureReportedAfterPaid::class, 1);
+        Event::assertDispatched(FailureReportedAfterPaid::class, fn (FailureReportedAfterPaid $event) => $event->transaction->is($renewal)
+            && $event->transaction->paid()
+            && $event->payload['tranID'] === '77001'
+            && $event->payload['status'] === '11');
+    }
+
+    public function test_a_requery_that_finds_a_paid_payment_failed_reports_it(): void
+    {
+        Event::fake([FailureReportedAfterPaid::class]);
+
+        $renewal = $this->pendingRenewal($this->subscription(), ['status' => Transaction::STATUS_PAID]);
+        $reply = $this->requeryReply($renewal, '11');
+
+        Http::fake(['*' => Http::response($reply)]);
+
+        $this->assertFalse($renewal->reconcile());
+
+        $this->assertTrue($renewal->refresh()->paid());
+        Event::assertDispatched(FailureReportedAfterPaid::class, fn (FailureReportedAfterPaid $event) => $event->payload === $reply);
+    }
+
+    public function test_an_ordinary_refusal_is_not_reported_as_a_failure_after_payment(): void
+    {
+        Event::fake([FailureReportedAfterPaid::class, PaymentFailed::class]);
+
+        $renewal = $this->pendingRenewal($this->subscription());
+
+        $this->notify($renewal, '11')->assertOk();
+        $this->notify($renewal, '11')->assertOk();
+
+        $this->assertTrue($renewal->refresh()->failed());
+        Event::assertNotDispatched(FailureReportedAfterPaid::class);
+
+        // Fiuu's retry of the refusal is not a second failed attempt.
+        Event::assertDispatchedTimes(PaymentFailed::class, 1);
+    }
+
+    public function test_only_a_failure_is_reported_for_a_paid_payment(): void
+    {
+        Event::fake([FailureReportedAfterPaid::class]);
+
+        $renewal = $this->pendingRenewal($this->subscription(), ['status' => Transaction::STATUS_PAID]);
+
+        $this->notify($renewal, '00')->assertOk();
+        $this->notify($renewal, '22')->assertOk();
+
+        Event::assertNotDispatched(FailureReportedAfterPaid::class);
     }
 
     public function test_a_payment_confirmed_after_the_write_off_is_recorded_but_renews_nothing(): void

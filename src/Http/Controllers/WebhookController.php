@@ -81,44 +81,11 @@ class WebhookController extends Controller
             return new Response('Invalid signature.', 403);
         }
 
-        $status = Transaction::statusFor((string) ($payload['status'] ?? ''));
-
-        // Fiuu retries a webhook up to four times, and a pending charge may be
-        // confirmed later, so only a real change of status is acted upon.
-        if ($status !== $transaction->status) {
-            $this->apply($transaction, $status, $payload);
-        }
+        $transaction->applyNotification($payload);
 
         WebhookHandled::dispatch($payload);
 
         return $this->respond($payload);
-    }
-
-    /**
-     * @param  array<string, mixed>  $payload
-     */
-    protected function apply(Transaction $transaction, string $status, array $payload): void
-    {
-        // A successful payment's extraP is the only moment Fiuu hands over a
-        // card token, so missing it means paying on the hosted page again.
-        $transaction->settle($status, $payload, $this->extraP($payload));
-    }
-
-    /**
-     * Fiuu sends extraP either as a JSON string or as an already decoded array.
-     *
-     * @param  array<string, mixed>  $payload
-     * @return array<string, mixed>
-     */
-    protected function extraP(array $payload): array
-    {
-        $extraP = $payload['extraP'] ?? null;
-
-        if (is_string($extraP)) {
-            $extraP = json_decode($extraP, true);
-        }
-
-        return is_array($extraP) ? $extraP : [];
     }
 
     protected function transaction(?string $orderId): ?Transaction

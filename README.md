@@ -698,6 +698,7 @@ $invoice = $user->invoiceFor('Annual conference ticket', 5000);
 | `PaymentSucceeded` | Fiuu confirmed a payment. |
 | `PaymentFailed` | Fiuu refused a payment. |
 | `PaymentPaidLate` | Fiuu took the money for a payment already recorded as failed. See [Late payments](#late-payments). |
+| `FailureReportedAfterPaid` | Fiuu reported a failure for a payment already paid. See [Failures after payment](#failures-after-payment). |
 | `SubscriptionCreated` | A subscription record was created. |
 | `SubscriptionRenewed` | A subscription's payment cleared and its period advanced. |
 | `SubscriptionPaymentSucceeded` | A subscription payment cleared (distinct from one-off charges). |
@@ -738,6 +739,16 @@ Event::listen(function (PaymentPaidLate $event) {
 `$subscription->recordFirstPayment($transaction)` and
 `recordSuccessfulPayment($transaction)` start or renew the subscription, as
 1.x did.
+
+### Failures after payment
+
+A paid transaction stays paid whatever Fiuu says later, but a failure reported
+for it, by webhook or by `reconcile()`, fires `FailureReportedAfterPaid` with
+Fiuu's own payload. It can be a chargeback, a reversal (including one you asked
+for with `void()`), or a late notice for another attempt on the same order:
+compare `$event->payload['tranID']` (`TranID` from a requery) with
+`$event->transaction->fiuu_id`. Fiuu repeats notices, so the listener must cope
+with seeing one twice.
 
 ## Testing
 
@@ -913,6 +924,10 @@ FIUU_SANDBOX_CARD_API_URL=
 - `void()` on a payment records a reversal in `$transaction->refunds` and
   leaves the payment `paid`. It used to rewrite the payment to `failed`.
   Voiding a hold still does.
+- A failure reported for a paid payment fires `FailureReportedAfterPaid`. It
+  used to be ignored. The payment still stays paid.
+- If you extended `WebhookController` and overrode `apply()` or `extraP()`,
+  that work is now `Transaction::applyNotification()`.
 
 ## Upgrading to 1.3.2
 

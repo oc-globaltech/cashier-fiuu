@@ -239,6 +239,46 @@ class Transaction extends Model
     }
 
     /**
+     * Apply a payment status notification whose signature has been verified.
+     *
+     * Fiuu retries a webhook up to four times, and a pending charge may be
+     * confirmed later, so only a real change of status is acted upon.
+     *
+     * @param  array<string, mixed>  $payload
+     * @return bool whether the row changed
+     */
+    public function applyNotification(array $payload): bool
+    {
+        $status = static::statusFor((string) ($payload['status'] ?? ''));
+
+        // A successful payment's extraP is the only moment Fiuu hands over a
+        // card token, so missing it means paying on the hosted page again.
+        $extraP = $payload['extraP'] ?? null;
+
+        if (is_string($extraP)) {
+            $extraP = json_decode($extraP, true);
+        }
+
+        $settled = $this->settle($status, $payload, is_array($extraP) ? $extraP : []);
+
+        if (! $settled) {
+            $this->reportFailureAfterPaid($status, $payload);
+        }
+
+        return $settled;
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    protected function reportFailureAfterPaid(string $status, array $payload): void
+    {
+        if ($status === static::STATUS_FAILED && ($fresh = $this->fresh())?->paid()) {
+            Events\FailureReportedAfterPaid::dispatch($fresh, $payload);
+        }
+    }
+
+    /**
      * Take money that was only authorized.
      *
      * Fiuu allows capturing less than was held, but never more, and only
@@ -515,7 +555,7 @@ class Transaction extends Model
             return false;
         }
 
-        return $this->settle($status, $status === static::STATUS_FAILED ? [
+        $settled = $this->settle($status, $status === static::STATUS_FAILED ? [
             'error_code' => $result['ErrorCode'] ?? null,
             'error_desc' => $result['ErrorDesc'] ?? null,
             'channel' => $result['Channel'] ?? null,
@@ -523,6 +563,12 @@ class Transaction extends Model
             'tranID' => $result['TranID'] ?? $this->fiuu_id,
             'channel' => $result['Channel'] ?? null,
         ], $result);
+
+        if (! $settled) {
+            $this->reportFailureAfterPaid($status, $result);
+        }
+
+        return $settled;
     }
 
     public function amount(): string
