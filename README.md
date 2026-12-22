@@ -147,7 +147,7 @@ FIUU_MERCHANT_ID=your-merchant-id
 FIUU_VERIFY_KEY=your-verify-key
 FIUU_SECRET_KEY=your-secret-key
 FIUU_SANDBOX=true
-CASHIER_CURRENCY=MYR
+FIUU_CURRENCY=MYR
 ```
 
 If your merchant profile has **extended vcode** switched on, set `FIUU_EXTENDED_VCODE=true`. The setting must match Fiuu's, or every payment request is rejected as tampered.
@@ -251,7 +251,7 @@ The command charges every subscription that has fallen due and requeries any cha
 
 ### Currency configuration
 
-Cashier's default currency is Malaysian Ringgit (MYR). You may change it with the `CASHIER_CURRENCY` environment variable, and set the locale used to format money for display with `CASHIER_CURRENCY_LOCALE`. Formatting locales other than `en` require the `ext-intl` PHP extension.
+Cashier's default currency is Malaysian Ringgit (MYR). You may change it with the `FIUU_CURRENCY` environment variable, and set the locale used to format money for display with `FIUU_CURRENCY_LOCALE`. Formatting locales other than `en` require the `ext-intl` PHP extension.
 
 ### Plans
 
@@ -663,7 +663,7 @@ $transaction->capture(3000);    // or less; never more
 $transaction->void();           // release it instead
 ```
 
-Capturing turns the row into an ordinary charge, for the amount actually taken. `authorized()` tells the two apart, and `void()` also works on a payment you want to cancel outright — Fiuu allows that only on the day it was made, and it is a refund after that. A voided payment stays `paid`: the reversal is recorded in `$transaction->refunds`, already `paid`, for the amount not yet refunded. A voided hold becomes `failed`.
+Capturing turns the row into an ordinary charge, for the amount actually taken. `authorized()` tells the two apart, and `void()` also works on a payment you want to cancel outright — Fiuu allows that only on the day it was made, and it is a refund after that. A voided payment stays `paid`: the reversal is recorded in `$transaction->refunds`, already `paid`, for the amount not yet refunded. While a refund of it is pending, `void()` throws. A voided hold becomes `failed`.
 
 Tell Fiuu before you start using pre-authorization; they enable it per merchant.
 
@@ -798,9 +798,10 @@ Event::listen(function (PaymentPaidLate $event) {
 });
 ```
 
-`$subscription->recordFirstPayment($transaction)` and
-`recordSuccessfulPayment($transaction)` start or renew the subscription, as
-1.x did.
+To deliver, call `$transaction->storeToken($event->card)`, then
+`$subscription->recordFirstPayment($transaction)` to start the subscription or
+`recordSuccessfulPayment($transaction)` to renew it. Fiuu hands the card over
+only once: without it a started subscription has nothing to charge.
 
 ### Failures after payment
 
@@ -992,8 +993,17 @@ FIUU_SANDBOX_CARD_API_URL=
   that work is now `Transaction::applyNotification()`.
 - The config key is `cashier-fiuu`, so the package can run beside
   `laravel/cashier`. Rename `config/cashier.php` to `config/cashier-fiuu.php`
-  and change `config('cashier.…')` to `config('cashier-fiuu.…')`. The
-  environment variables, route names and commands are unchanged.
+  and change `config('cashier.…')` to `config('cashier-fiuu.…')`. Route names
+  and commands are unchanged.
+- `laravel/cashier` reads four of the old environment variables too. Rename
+  `CASHIER_PATH`, `CASHIER_CURRENCY`, `CASHIER_CURRENCY_LOCALE` and
+  `CASHIER_LOGGER` to `FIUU_PATH`, `FIUU_CURRENCY`, `FIUU_CURRENCY_LOCALE` and
+  `FIUU_LOGGER`. If you changed the path and miss this, the webhook moves back
+  to `/fiuu` and Fiuu's notices get a 404.
+- `cashier:renew` no longer writes off a charge that Fiuu accepted. It stays
+  pending until Fiuu says how it ended, and its subscription is not charged
+  again meanwhile.
+- `void()` throws `FiuuRequestFailed` while a refund of the payment is pending.
 - No migration runs unless you publish it. If you never published them, do so
   now: the file names are the same, so tables you already have are not created
   again. Or set `Cashier::$runsMigrations = true` in a service provider's

@@ -69,6 +69,9 @@ class ChargeRenewalsCommand extends Command
      * would be polled on every run, and a stuck recurring row would hold the
      * renewal lock open forever. Each gets one last requery first, since the
      * regular pass may never have reached it.
+     *
+     * A row with a Fiuu ID is one Fiuu took, so only Fiuu's own answer ends it:
+     * failing it here would charge the customer again for money already taken.
      */
     protected function writeOffAbandoned(): void
     {
@@ -79,6 +82,7 @@ class ChargeRenewalsCommand extends Command
         (new $model)->newQuery()
             ->pending()
             ->where('type', '!=', Transaction::TYPE_REFUND)
+            ->whereNull('fiuu_id')
             ->where('created_at', '<=', $cutoff)
             ->oldest()
             ->limit((int) $this->option('limit'))

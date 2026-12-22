@@ -2,7 +2,7 @@ name: tests
 
 on:
   push:
-    branches: ['1.*']
+    branches: ['1.*', '2.*']
   pull_request:
   workflow_dispatch:
   # A library's CI mostly goes red from upstream releases, not from its own commits.

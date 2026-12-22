@@ -158,7 +158,7 @@ return [
     |
     */
 
-    'path' => env('CASHIER_PATH', 'fiuu'),
+    'path' => env('FIUU_PATH', 'fiuu'),
 
     /*
     |--------------------------------------------------------------------------
@@ -204,9 +204,9 @@ return [
     |
     */
 
-    'currency' => env('CASHIER_CURRENCY', 'MYR'),
+    'currency' => env('FIUU_CURRENCY', 'MYR'),
 
-    'currency_locale' => env('CASHIER_CURRENCY_LOCALE', 'en_MY'),
+    'currency_locale' => env('FIUU_CURRENCY_LOCALE', 'en_MY'),
 
     /*
     |--------------------------------------------------------------------------
@@ -258,7 +258,8 @@ return [
     | as abandoned. A hosted page session dies within minutes, so a day is
     | generous. Without this, a customer who closes the tab leaves a row that
     | is requeried on every run forever, and Fiuu only keeps order lookups for
-    | seven days anyway.
+    | seven days anyway. A charge Fiuu accepted is never written off: only
+    | Fiuu's own answer ends it.
     |
     */
 
@@ -276,6 +277,6 @@ return [
     |
     */
 
-    'logger' => env('CASHIER_LOGGER'),
+    'logger' => env('FIUU_LOGGER'),
 
 ];

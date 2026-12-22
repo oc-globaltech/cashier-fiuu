@@ -217,7 +217,7 @@ class Transaction extends Model
             if ($this->failed()) {
                 $this->markAsPaid($payload);
 
-                Events\PaymentPaidLate::dispatch($this);
+                Events\PaymentPaidLate::dispatch($this, $card);
 
                 return true;
             }
@@ -326,6 +326,11 @@ class Transaction extends Model
             throw new FiuuRequestFailed('Cannot void a transaction that Fiuu never assigned an ID.');
         }
 
+        // Until Fiuu settles it, nobody knows how much is left to reverse.
+        if ($this->refunds()->where('status', static::STATUS_PENDING)->exists()) {
+            throw new FiuuRequestFailed('Cannot void a transaction while a refund of it is pending.');
+        }
+
         $result = app(Fiuu::class)->reverse((string) $this->fiuu_id);
 
         if (($result['StatCode'] ?? null) === '00') {
@@ -351,7 +356,10 @@ class Transaction extends Model
                 return;
             }
 
-            if ($amount = $this->refundable()) {
+            // From the rows, not refunded_amount, which also counts pending refunds.
+            $returned = (int) $this->refunds()->where('status', static::STATUS_PAID)->sum('amount');
+
+            if (($amount = $this->amount - $returned) > 0) {
                 $this->refunds()->create([
                     ...$this->only($this->owner()->getForeignKeyName(), 'subscription_id'),
                     'order_id' => Cashier::orderId($this->owner ?? $this, 'rev'),

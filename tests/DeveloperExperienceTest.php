@@ -324,6 +324,19 @@ class DeveloperExperienceTest extends TestCase
 
         Schema::table('users', fn (Blueprint $table) => $table->renameColumn('other_token', 'fiuu_token'));
     }
+
+    /**
+     * laravel/cashier reads these names too, so one value would steer both gateways.
+     */
+    public function test_the_config_reads_no_variable_laravel_cashier_reads(): void
+    {
+        $config = file_get_contents(__DIR__.'/../config/cashier-fiuu.php');
+
+        foreach (['PATH', 'CURRENCY', 'CURRENCY_LOCALE', 'LOGGER'] as $name) {
+            $this->assertStringNotContainsString("'CASHIER_{$name}'", $config);
+            $this->assertStringContainsString("'FIUU_{$name}'", $config);
+        }
+    }
 }
 
 class CardlessUser extends User

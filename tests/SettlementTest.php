@@ -376,6 +376,23 @@ class SettlementTest extends TestCase
         Event::assertDispatchedTimes(PaymentFailed::class, 1);
     }
 
+    /**
+     * A queued job can hold a row it loaded before the payment cleared.
+     */
+    public function test_a_failure_applied_through_a_stale_row_is_still_reported(): void
+    {
+        $renewal = $this->pendingRenewal($this->subscription());
+        $stale = Transaction::find($renewal->id);
+
+        $this->notify($renewal)->assertOk();
+
+        Event::fake([FailureReportedAfterPaid::class]);
+        $this->assertTrue($stale->pending());
+        $this->assertFalse($stale->applyNotification(['status' => '11']));
+
+        Event::assertDispatched(FailureReportedAfterPaid::class, fn (FailureReportedAfterPaid $event) => $event->transaction->paid());
+    }
+
     public function test_only_a_failure_is_reported_for_a_paid_payment(): void
     {
         Event::fake([FailureReportedAfterPaid::class]);
@@ -413,6 +430,44 @@ class SettlementTest extends TestCase
     }
 
     /**
+     * Fiuu took this charge, so failing it unasked would bill the customer twice.
+     */
+    public function test_an_accepted_charge_is_not_written_off_while_fiuu_cannot_be_asked(): void
+    {
+        $subscription = $this->paidSubscription();
+        $renewal = $this->pendingRenewal($subscription);
+        $reply = ['StatCode' => 'unsigned'];
+
+        Http::fake(['*' => function () use (&$reply) {
+            return Http::response($reply);
+        }]);
+
+        $this->travel(2)->days();
+        $this->artisan('cashier:renew')->assertSuccessful();
+
+        $this->assertTrue($renewal->refresh()->pending());
+
+        $reply = $this->requeryReply($renewal, '00');
+        $this->artisan('cashier:renew')->assertSuccessful();
+
+        $this->assertTrue($renewal->refresh()->paid());
+        $this->assertTrue($subscription->refresh()->active());
+        $this->assertSame(1, $subscription->transactions()->where('type', Transaction::TYPE_RECURRING)->count());
+    }
+
+    public function test_an_accepted_charge_fiuu_says_failed_is_failed(): void
+    {
+        $renewal = $this->pendingRenewal($this->subscription(['next_billing_at' => now()->addMonth()]));
+
+        Http::fake(['*' => Http::response($this->requeryReply($renewal, '11'))]);
+
+        $this->travel(2)->days();
+        $this->artisan('cashier:renew')->assertSuccessful();
+
+        $this->assertTrue($renewal->refresh()->failed());
+    }
+
+    /**
      * cashier:renew holds rows it loaded before a webhook refused them.
      */
     public function test_a_payment_failed_by_another_process_is_still_late(): void
@@ -441,6 +496,27 @@ class SettlementTest extends TestCase
 
         $this->assertTrue($transaction->refresh()->paid());
         $this->assertFalse($transaction->subscription->refresh()->valid());
+    }
+
+    /**
+     * Fiuu hands the card over once, so a listener that delivers after all needs it.
+     */
+    public function test_a_late_first_payment_can_be_delivered_with_its_card(): void
+    {
+        Event::listen(function (PaymentPaidLate $event) {
+            $event->transaction->storeToken($event->card);
+            $event->transaction->subscription->refresh()->recordFirstPayment($event->transaction);
+        });
+
+        $user = $this->createUser();
+        $transaction = $user->newSubscription('default', 'pro')->price(2900)->monthly()->checkout()->transaction();
+
+        $this->notify($transaction, '11')->assertOk();
+        $this->notify($transaction, '00', ['extraP' => '{"token":"tok_second_card"}'])->assertOk();
+
+        $this->assertTrue($transaction->subscription->refresh()->active());
+        $this->assertSame('tok_second_card', $transaction->subscription->fiuu_token);
+        $this->assertSame('tok_second_card', $user->refresh()->fiuu_token);
     }
 
     public function test_a_renewal_paid_during_the_grace_period_keeps_the_cancellation(): void
