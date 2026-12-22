@@ -158,7 +158,7 @@ class MerchantApiTest extends TestCase
      */
     public function test_the_card_apis_refuse_to_run_against_production_in_sandbox(): void
     {
-        config(['cashier.sandbox' => true, 'cashier.sandbox_card_url' => null]);
+        config(['cashier-fiuu.sandbox' => true, 'cashier-fiuu.sandbox_card_url' => null]);
 
         $this->expectExceptionMessage('sandbox_card_url');
 

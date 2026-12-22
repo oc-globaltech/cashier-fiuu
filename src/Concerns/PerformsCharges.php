@@ -28,7 +28,7 @@ trait PerformsCharges
             throw InvalidPaymentMethod::notFound($this);
         }
 
-        $currency = strtoupper($options['currency'] ?? config('cashier.currency'));
+        $currency = strtoupper($options['currency'] ?? config('cashier-fiuu.currency'));
 
         Subscription::guardAgainstMinimum($amount, $currency);
 
@@ -82,7 +82,7 @@ trait PerformsCharges
      */
     public function checkout(int $amount, array $options = []): Checkout
     {
-        $currency = strtoupper($options['currency'] ?? config('cashier.currency'));
+        $currency = strtoupper($options['currency'] ?? config('cashier-fiuu.currency'));
 
         Subscription::guardAgainstMinimum($amount, $currency);
 
@@ -97,7 +97,7 @@ trait PerformsCharges
         ]);
 
         return Checkout::make($this, $transaction, Arr::except($options, ['currency', 'order_id', 'channel']))
-            ->channel($options['channel'] ?? config('cashier.channel'));
+            ->channel($options['channel'] ?? config('cashier-fiuu.channel'));
     }
 
     /**

@@ -74,7 +74,7 @@ class ChargeRenewalsCommand extends Command
     {
         $model = Cashier::$transactionModel;
 
-        $cutoff = Carbon::now()->subMinutes((int) config('cashier.abandon_after', 1440));
+        $cutoff = Carbon::now()->subMinutes((int) config('cashier-fiuu.abandon_after', 1440));
 
         (new $model)->newQuery()
             ->pending()
@@ -109,7 +109,7 @@ class ChargeRenewalsCommand extends Command
     {
         $model = Cashier::$transactionModel;
 
-        $cutoff = Carbon::now()->subMinutes((int) config('cashier.requery_after', 120));
+        $cutoff = Carbon::now()->subMinutes((int) config('cashier-fiuu.requery_after', 120));
 
         $this->writeOffAbandoned();
 

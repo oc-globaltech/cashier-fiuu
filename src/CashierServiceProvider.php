@@ -12,7 +12,7 @@ class CashierServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
-        $this->mergeConfigFrom(__DIR__.'/../config/cashier.php', 'cashier');
+        $this->mergeConfigFrom(__DIR__.'/../config/cashier-fiuu.php', 'cashier-fiuu');
 
         $this->app->singleton(Fiuu::class, fn () => new Fiuu);
     }
@@ -60,7 +60,7 @@ class CashierServiceProvider extends ServiceProvider
         }
 
         $this->publishes([
-            __DIR__.'/../config/cashier.php' => $this->app->configPath('cashier.php'),
+            __DIR__.'/../config/cashier-fiuu.php' => $this->app->configPath('cashier-fiuu.php'),
         ], 'cashier-fiuu-config');
 
         $this->publishes([

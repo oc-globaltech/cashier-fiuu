@@ -12,7 +12,7 @@ class DeveloperExperienceTest extends TestCase
 {
     protected function definePlans(): void
     {
-        config()->set('cashier.plans', [
+        config()->set('cashier-fiuu.plans', [
             'pro' => ['amount' => 4990, 'interval' => 'month', 'currency' => 'MYR'],
             'enterprise' => ['amount' => 19900, 'interval' => 'year'],
         ]);
@@ -68,7 +68,7 @@ class DeveloperExperienceTest extends TestCase
 
     public function test_a_missing_credential_is_reported_before_anything_is_signed(): void
     {
-        config()->set('cashier.verify_key', '');
+        config()->set('cashier-fiuu.verify_key', '');
 
         $this->expectException(InvalidConfiguration::class);
         $this->expectExceptionMessage('FIUU_VERIFY_KEY');
@@ -163,7 +163,7 @@ class DeveloperExperienceTest extends TestCase
 
     public function test_the_check_command_reports_an_empty_credential(): void
     {
-        config()->set('cashier.secret_key', '');
+        config()->set('cashier-fiuu.secret_key', '');
 
         $this->artisan('cashier:check', ['--offline' => true])
             ->expectsOutputToContain('FIUU_')
@@ -179,7 +179,7 @@ class DeveloperExperienceTest extends TestCase
 
     public function test_the_check_command_suggests_the_other_mode_for_an_unknown_merchant(): void
     {
-        config()->set('cashier.sandbox', true);
+        config()->set('cashier-fiuu.sandbox', true);
 
         \Illuminate\Support\Facades\Http::fake(['*' => ['error_code' => 'CS04', 'error_desc' => 'Invalid merchantID']]);
 
@@ -269,5 +269,25 @@ class DeveloperExperienceTest extends TestCase
         $subscription->swap('enterprise');
 
         $this->assertSame(5, $subscription->quantity);
+    }
+
+    /**
+     * An application may run laravel/cashier beside this package.
+     */
+    public function test_the_config_stays_out_of_laravel_cashiers_key(): void
+    {
+        $this->assertFalse(config()->has('cashier'));
+        $this->assertSame(200, config('cashier-fiuu.trial_charge'));
+    }
+
+    /**
+     * The host may own a subscriptions table, and may not bill its users.
+     */
+    public function test_no_migration_runs_until_the_application_publishes_it(): void
+    {
+        $this->assertNotContains(
+            realpath(__DIR__.'/../database/migrations'),
+            array_map('realpath', $this->app['migrator']->paths())
+        );
     }
 }

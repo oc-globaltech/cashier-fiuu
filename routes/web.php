@@ -3,7 +3,7 @@
 use Illuminate\Support\Facades\Route;
 use OcGlobalTech\CashierFiuu\Http\Controllers\WebhookController;
 
-Route::group(['prefix' => config('cashier.path'), 'as' => 'cashier.'], function () {
+Route::group(['prefix' => config('cashier-fiuu.path'), 'as' => 'cashier.'], function () {
     // Fiuu posts the browser back here; it proves nothing and only redirects.
     Route::match(['get', 'post'], 'return', [WebhookController::class, 'return'])->name('return');
 

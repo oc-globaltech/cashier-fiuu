@@ -22,13 +22,25 @@ abstract class TestCase extends Orchestra
 
         parent::setUp();
 
-        Cashier::useCustomerModel(User::class);
+        $this->useModels();
 
         // Unlike SQLite's, this database outlives the test.
         if (getenv('CASHIER_TEST_PGSQL_URL')) {
             Schema::dropAllTables();
         }
 
+        $this->createCustomerTable();
+
+        $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
+    }
+
+    protected function useModels(): void
+    {
+        Cashier::useCustomerModel(User::class);
+    }
+
+    protected function createCustomerTable(): void
+    {
         Schema::create('users', function (Blueprint $table) {
             $table->id();
             $table->string('name')->nullable();
@@ -36,8 +48,6 @@ abstract class TestCase extends Orchestra
             $table->string('phone')->nullable();
             $table->timestamps();
         });
-
-        $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
     }
 
     protected function getPackageProviders($app): array
@@ -59,11 +69,11 @@ abstract class TestCase extends Orchestra
             'prefix' => '',
         ]);
 
-        $app['config']->set('cashier.merchant_id', 'ACME');
-        $app['config']->set('cashier.verify_key', 'f5bb0c8de146c67b44babbf4e6584cc0');
-        $app['config']->set('cashier.secret_key', 'top-secret-key');
-        $app['config']->set('cashier.currency', 'MYR');
-        $app['config']->set('cashier.currency_locale', 'en_MY');
+        $app['config']->set('cashier-fiuu.merchant_id', 'ACME');
+        $app['config']->set('cashier-fiuu.verify_key', 'f5bb0c8de146c67b44babbf4e6584cc0');
+        $app['config']->set('cashier-fiuu.secret_key', 'top-secret-key');
+        $app['config']->set('cashier-fiuu.currency', 'MYR');
+        $app['config']->set('cashier-fiuu.currency_locale', 'en_MY');
     }
 
     protected function createUser(array $attributes = []): User

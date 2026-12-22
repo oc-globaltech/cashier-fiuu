@@ -3,12 +3,13 @@
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
+use OcGlobalTech\CashierFiuu\Cashier;
 
 return new class extends Migration
 {
     public function up(): void
     {
-        Schema::table('users', function (Blueprint $table) {
+        Schema::table((new Cashier::$customerModel)->getTable(), function (Blueprint $table) {
             $table->string('fiuu_token')->nullable()->index();
             $table->string('fiuu_card_brand')->nullable();
             $table->string('fiuu_card_last_four', 4)->nullable();
@@ -18,7 +19,7 @@ return new class extends Migration
 
     public function down(): void
     {
-        Schema::table('users', function (Blueprint $table) {
+        Schema::table((new Cashier::$customerModel)->getTable(), function (Blueprint $table) {
             // SQLite refuses to drop a column an index still points at.
             $table->dropIndex(['fiuu_token']);
 

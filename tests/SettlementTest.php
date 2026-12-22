@@ -395,7 +395,7 @@ class SettlementTest extends TestCase
         $subscription = $this->paidSubscription();
         $renewal = $this->pendingRenewal($subscription);
 
-        config()->set('cashier.max_retries', 1);
+        config()->set('cashier-fiuu.max_retries', 1);
         $renewal->settle(Transaction::STATUS_FAILED, [], [], 'Abandoned');
         $this->assertTrue($subscription->refresh()->ended());
 

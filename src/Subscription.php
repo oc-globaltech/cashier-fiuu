@@ -601,7 +601,7 @@ class Subscription extends Model
             static::guardAgainstMinimum($amount, $this->currency);
 
             return $this->transactions()->create([
-                'user_id' => $this->user_id,
+                ...$this->only($this->owner()->getForeignKeyName()),
                 'order_id' => Cashier::orderId($this->owner ?? $this, 'sub'),
                 'type' => Transaction::TYPE_RECURRING,
                 'status' => Transaction::STATUS_PENDING,
@@ -633,7 +633,7 @@ class Subscription extends Model
             'email' => $owner?->fiuuEmail(),
             'mobile' => $owner?->fiuuPhone(),
             'description' => $this->plan,
-            'customer_id' => (string) $this->user_id,
+            'customer_id' => (string) $this->getAttribute($this->owner()->getForeignKeyName()),
         ]]);
 
         $result = $results[0] ?? [];
@@ -764,7 +764,7 @@ class Subscription extends Model
             return $this;
         }
 
-        if ($this->consecutiveFailures() >= (int) config('cashier.max_retries', 3)) {
+        if ($this->consecutiveFailures() >= (int) config('cashier-fiuu.max_retries', 3)) {
             $this->cancelNow();
 
             event(new Events\SubscriptionPaymentFailed($this, $transaction));
@@ -774,7 +774,7 @@ class Subscription extends Model
 
         $this->forceFill([
             'fiuu_status' => static::STATUS_PAST_DUE,
-            'next_billing_at' => Carbon::now()->addMinutes((int) config('cashier.retry_after', 1440)),
+            'next_billing_at' => Carbon::now()->addMinutes((int) config('cashier-fiuu.retry_after', 1440)),
         ])->save();
 
         event(new Events\SubscriptionPaymentFailed($this, $transaction));

@@ -21,7 +21,7 @@ class Subscribed
         if (! $user || ! $user->subscribed($type, $plan)) {
             return $request->expectsJson()
                 ? response()->json(['message' => 'Subscription required.'], Response::HTTP_PAYMENT_REQUIRED)
-                : redirect(config('cashier.subscribe_redirect', '/billing'));
+                : redirect(config('cashier-fiuu.subscribe_redirect', '/billing'));
         }
 
         return $next($request);

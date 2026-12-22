@@ -50,15 +50,15 @@ class CheckCommand extends Command
     protected function credentials(Fiuu $fiuu): void
     {
         foreach (['merchant_id', 'verify_key', 'secret_key'] as $key) {
-            config("cashier.{$key}")
-                ? $this->ok("cashier.{$key}", 'set')
-                : $this->bad("cashier.{$key}", 'empty; set the matching FIUU_ variable in .env');
+            config("cashier-fiuu.{$key}")
+                ? $this->ok("cashier-fiuu.{$key}", 'set')
+                : $this->bad("cashier-fiuu.{$key}", 'empty; set the matching FIUU_ variable in .env');
         }
 
-        $verify = (string) config('cashier.verify_key');
+        $verify = (string) config('cashier-fiuu.verify_key');
 
         if ($verify !== '' && ! preg_match('/^[0-9a-f]{32}$/i', $verify)) {
-            $this->caution("cashier.verify_key", 'not the 32 character key Fiuu issues; check you have not swapped it with the secret key');
+            $this->caution("cashier-fiuu.verify_key", 'not the 32 character key Fiuu issues; check you have not swapped it with the secret key');
         }
 
         if ($this->option('offline') || $this->failed) {
@@ -87,10 +87,10 @@ class CheckCommand extends Command
             // ponytail: Fiuu does not document this endpoint's error shape; a
             // warning, not a failure, until a wrong-key reply has been seen.
             isset($result['error_desc']) || isset($result['error_code'])
-                ? $this->caution('cashier.secret_key', 'Fiuu refused a secret-key signed request: '.($result['error_desc'] ?? $result['error_code']).'. Compare FIUU_SECRET_KEY with the portal\'s Transaction Settings')
-                : $this->ok('cashier.secret_key', 'accepted by '.parse_url($fiuu->apiUrl(), PHP_URL_HOST));
+                ? $this->caution('cashier-fiuu.secret_key', 'Fiuu refused a secret-key signed request: '.($result['error_desc'] ?? $result['error_code']).'. Compare FIUU_SECRET_KEY with the portal\'s Transaction Settings')
+                : $this->ok('cashier-fiuu.secret_key', 'accepted by '.parse_url($fiuu->apiUrl(), PHP_URL_HOST));
         } catch (Throwable $e) {
-            $this->caution('cashier.secret_key', 'could not be checked: '.$e->getMessage());
+            $this->caution('cashier-fiuu.secret_key', 'could not be checked: '.$e->getMessage());
         }
     }
 
@@ -104,14 +104,14 @@ class CheckCommand extends Command
             return '';
         }
 
-        return config('cashier.sandbox')
+        return config('cashier-fiuu.sandbox')
             ? '. If this merchant is on portal.fiuu.com rather than sandbox-portal.fiuu.com, set FIUU_SANDBOX=false'
             : '. If this merchant is on sandbox-portal.fiuu.com, set FIUU_SANDBOX=true';
     }
 
     protected function hosts(Fiuu $fiuu): void
     {
-        $this->ok('Mode', config('cashier.sandbox') ? 'sandbox' : 'production');
+        $this->ok('Mode', config('cashier-fiuu.sandbox') ? 'sandbox' : 'production');
 
         // The sandbox has no published recurring host, so a sandbox that has
         // not been given one cannot renew a single subscription.
@@ -119,7 +119,7 @@ class CheckCommand extends Command
             try {
                 $fiuu->{$method}();
             } catch (Throwable $e) {
-                $this->caution('cashier.sandbox_'.strtolower(preg_replace('/(?<!^)[A-Z]/', '_$0', $method)), $e->getMessage());
+                $this->caution('cashier-fiuu.sandbox_'.strtolower(preg_replace('/(?<!^)[A-Z]/', '_$0', $method)), $e->getMessage());
             }
         }
     }

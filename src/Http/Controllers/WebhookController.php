@@ -54,7 +54,7 @@ class WebhookController extends Controller
      */
     public function return(Request $request)
     {
-        return redirect(config('cashier.redirect_url', '/'));
+        return redirect(config('cashier-fiuu.redirect_url', '/'));
     }
 
     /**
@@ -118,7 +118,7 @@ class WebhookController extends Controller
      */
     protected function log(string $message, array $payload): void
     {
-        if ($channel = config('cashier.logger')) {
+        if ($channel = config('cashier-fiuu.logger')) {
             Log::channel($channel)->warning($message, [
                 'orderid' => $payload['orderid'] ?? null,
                 'tranID' => $payload['tranID'] ?? null,

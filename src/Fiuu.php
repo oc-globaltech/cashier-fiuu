@@ -963,7 +963,7 @@ class Fiuu
         // Fiuu publishes no sandbox host for this endpoint. Rather than send a
         // sandbox charge to production, refuse until the host is configured.
         return (string) ($this->config('sandbox_recurring_url')
-            ?: throw new FiuuRequestFailed('Set cashier.sandbox_recurring_url before sending recurring charges in sandbox mode. Ask Fiuu support for the host.'));
+            ?: throw new FiuuRequestFailed('Set cashier-fiuu.sandbox_recurring_url before sending recurring charges in sandbox mode. Ask Fiuu support for the host.'));
     }
 
     public function cardUrl(): string
@@ -973,7 +973,7 @@ class Fiuu
         }
 
         return (string) ($this->config('sandbox_card_url')
-            ?: throw new FiuuRequestFailed('Set cashier.sandbox_card_url before calling the Card APIs in sandbox mode. Ask Fiuu support for the host.'));
+            ?: throw new FiuuRequestFailed('Set cashier-fiuu.sandbox_card_url before calling the Card APIs in sandbox mode. Ask Fiuu support for the host.'));
     }
 
     public function cardApiUrl(): string
@@ -983,7 +983,7 @@ class Fiuu
         }
 
         return (string) ($this->config('sandbox_card_api_url')
-            ?: throw new FiuuRequestFailed('Set cashier.sandbox_card_api_url before calling the Card APIs in sandbox mode. Ask Fiuu support for the host.'));
+            ?: throw new FiuuRequestFailed('Set cashier-fiuu.sandbox_card_api_url before calling the Card APIs in sandbox mode. Ask Fiuu support for the host.'));
     }
 
     public function sandbox(): bool
@@ -1027,6 +1027,6 @@ class Fiuu
 
     protected function config(string $key): mixed
     {
-        return config('cashier.'.$key);
+        return config('cashier-fiuu.'.$key);
     }
 }

@@ -35,9 +35,9 @@ class Cashier
     public static string $transactionModel = Transaction::class;
 
     /**
-     * Indicates if migrations will be run.
+     * Indicates if migrations will be run without being published.
      */
-    public static bool $runsMigrations = true;
+    public static bool $runsMigrations = false;
 
     /**
      * Indicates if routes will be registered.
@@ -76,7 +76,7 @@ class Cashier
      * default prefixes a short random string with the transaction's purpose.
      */
     /**
-     * Read a named plan from the cashier.plans config array.
+     * Read a named plan from the cashier-fiuu.plans config array.
      *
      * Plans are a convenience for the call site only. A subscription copies
      * the amount and interval when it is created, so repricing a plan here
@@ -100,7 +100,7 @@ class Cashier
 
     public static function plan(string $name): array
     {
-        $plan = config("cashier.plans.{$name}");
+        $plan = config("cashier-fiuu.plans.{$name}");
 
         if ($plan === null) {
             return [];
@@ -108,7 +108,7 @@ class Cashier
 
         if (! is_array($plan)) {
             throw new \InvalidArgumentException(
-                "The cashier.plans.{$name} entry must be an array of plan attributes."
+                "The cashier-fiuu.plans.{$name} entry must be an array of plan attributes."
             );
         }
 
@@ -133,10 +133,10 @@ class Cashier
      */
     public static function formatAmount(int $amount, ?string $currency = null, ?string $locale = null): string
     {
-        $money = new Money($amount, new Currency(strtoupper($currency ?: config('cashier.currency'))));
+        $money = new Money($amount, new Currency(strtoupper($currency ?: config('cashier-fiuu.currency'))));
 
         $formatter = new IntlMoneyFormatter(
-            new NumberFormatter($locale ?: config('cashier.currency_locale'), NumberFormatter::CURRENCY),
+            new NumberFormatter($locale ?: config('cashier-fiuu.currency_locale'), NumberFormatter::CURRENCY),
             new ISOCurrencies
         );
 

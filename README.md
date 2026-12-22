@@ -15,7 +15,7 @@ Read this section before anything else. It explains every design decision in the
 **A first card token costs a real payment.** Fiuu rejects any transaction of 1.00 or less. It does publish a Zero Dollar Verification API, but that one needs the raw card number, which would put your application inside PCI scope, or a token it has already issued. Neither can mint a *first* token, so one only exists after a real payment through Fiuu's hosted payment page. This means:
 
 - A new customer's first payment is always a redirect, never an API call.
-- A trial still takes one small real payment to tokenize the card. Cashier charges `cashier.trial_charge` (default 2.00) once, records it as a `verification` transaction, and starts normal billing when the trial ends.
+- A trial still takes one small real payment to tokenize the card. Cashier charges `cashier-fiuu.trial_charge` (default 2.00) once, records it as a `verification` transaction, and starts normal billing when the trial ends.
 
 **Payments are confirmed asynchronously.** A recurring charge returns only `accepted` or `failed`; the real result arrives later on your callback URL. Cashier never marks a payment as paid, and never advances a billing period, until Fiuu confirms it.
 
@@ -83,7 +83,11 @@ php artisan vendor:publish --tag="cashier-fiuu-migrations"
 php artisan migrate
 ```
 
-Publish the configuration file:
+No migration runs until you publish it. If you bill a model other than
+`App\Models\User`, [name it](#billable-model) before you migrate: the
+migrations take its table and foreign key from `Cashier::$customerModel`.
+
+Publish the configuration file to `config/cashier-fiuu.php`:
 
 ```bash
 php artisan vendor:publish --tag="cashier-fiuu-config"
@@ -156,7 +160,9 @@ use OcGlobalTech\CashierFiuu\Cashier;
 Cashier::useCustomerModel(Team::class);
 ```
 
-Cashier uses your model's `getForeignKey()` to resolve relationship columns, so a `Team` model expects `team_id` in the subscriptions and transactions tables. If your custom model uses a different key, override `getForeignKey()` or update the published migrations.
+Cashier uses your model's `getForeignKey()` to resolve relationship columns, so a `Team` model expects `team_id` in the subscriptions and transactions tables, and the migrations create it. If your custom model uses a different key, override `getForeignKey()`. Cashier reads the customer's `name`, `email` and `phone`; override `fiuuName()`, `fiuuEmail()` and `fiuuPhone()` when they live on another model.
+
+The `subscribed` middleware asks the signed-in user, so if that is not your billable model, give it a `subscribed()` method that asks the one that is.
 
 If your billable model uses soft deletes, `Cashier::findBillable()` will search trashed records too.
 
@@ -193,7 +199,7 @@ Cashier's default currency is Malaysian Ringgit (MYR). You may change it with th
 
 ### Plans
 
-Naming your prices in `config/cashier.php` keeps them out of your controllers:
+Naming your prices in `config/cashier-fiuu.php` keeps them out of your controllers:
 
 ```php
 'plans' => [
@@ -395,7 +401,7 @@ Route::get('/dashboard', ...)->middleware('subscribed');
 Route::get('/reports', ...)->middleware('subscribed:default,enterprise');
 ```
 
-A browser is redirected to `config('cashier.subscribe_redirect')`, which
+A browser is redirected to `config('cashier-fiuu.subscribe_redirect')`, which
 defaults to `/billing`; a request that expects JSON gets a `402 Payment
 Required` instead.
 
@@ -448,7 +454,7 @@ if ($user->subscription('default')->pastDue()) {
 }
 ```
 
-After `FIUU_MAX_RETRIES` consecutive refusals the subscription is canceled outright. Both knobs live in `config/cashier.php`:
+After `FIUU_MAX_RETRIES` consecutive refusals the subscription is canceled outright. Both knobs live in `config/cashier-fiuu.php`:
 
 ```
 FIUU_RETRY_AFTER=1440   # minutes to wait before retrying a refused renewal
@@ -503,7 +509,7 @@ $user->newSubscription('default', 'pro')
     ->checkout();
 ```
 
-The customer is charged `cashier.trial_charge` once, the subscription is put on trial, and normal billing begins when the trial ends. `trialUntil()` accepts a date instead of a number of days.
+The customer is charged `cashier-fiuu.trial_charge` once, the subscription is put on trial, and normal billing begins when the trial ends. `trialUntil()` accepts a date instead of a number of days.
 
 ```php
 $subscription->onTrial();
@@ -928,6 +934,14 @@ FIUU_SANDBOX_CARD_API_URL=
   used to be ignored. The payment still stays paid.
 - If you extended `WebhookController` and overrode `apply()` or `extraP()`,
   that work is now `Transaction::applyNotification()`.
+- The config key is `cashier-fiuu`, so the package can run beside
+  `laravel/cashier`. Rename `config/cashier.php` to `config/cashier-fiuu.php`
+  and change `config('cashier.…')` to `config('cashier-fiuu.…')`. The
+  environment variables, route names and commands are unchanged.
+- No migration runs unless you publish it. If you never published them, do so
+  now: the file names are the same, so tables you already have are not created
+  again. Or set `Cashier::$runsMigrations = true` in a service provider's
+  `register()` method to load them from the package as before.
 
 ## Upgrading to 1.3.2
 

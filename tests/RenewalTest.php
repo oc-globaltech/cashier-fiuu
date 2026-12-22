@@ -116,7 +116,7 @@ class RenewalTest extends TestCase
             '*' => Http::response([['status' => 'failed', 'orderid' => 'x', 'reason' => 'Do not honour']]),
         ]);
 
-        config(['cashier.retry_after' => 0, 'cashier.max_retries' => 3]);
+        config(['cashier-fiuu.retry_after' => 0, 'cashier-fiuu.max_retries' => 3]);
 
         $user = $this->subscribedUser();
 

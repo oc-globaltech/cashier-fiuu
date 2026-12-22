@@ -3,14 +3,17 @@
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
+use OcGlobalTech\CashierFiuu\Cashier;
 
 return new class extends Migration
 {
     public function up(): void
     {
-        Schema::create('transactions', function (Blueprint $table) {
+        $owner = (new Cashier::$customerModel)->getForeignKey();
+
+        Schema::create('transactions', function (Blueprint $table) use ($owner) {
             $table->id();
-            $table->foreignId('user_id')->nullable();
+            $table->foreignId($owner)->nullable();
             $table->foreignId('subscription_id')->nullable();
             $table->string('order_id')->unique();
             $table->string('fiuu_id')->nullable()->index();
@@ -27,7 +30,7 @@ return new class extends Migration
             $table->timestamp('paid_at')->nullable();
             $table->timestamps();
 
-            $table->index(['user_id', 'status']);
+            $table->index([$owner, 'status']);
             $table->index(['subscription_id', 'status']);
         });
     }

@@ -20,7 +20,7 @@ class HashTest extends TestCase
      */
     public function test_it_matches_the_documented_extended_vcode(): void
     {
-        config(['cashier.extended_vcode' => true]);
+        config(['cashier-fiuu.extended_vcode' => true]);
 
         $this->assertSame(
             '5bf33e6500a53830d4f80087b67e13de',
@@ -30,7 +30,7 @@ class HashTest extends TestCase
 
     public function test_vcode_excludes_the_currency_unless_extended(): void
     {
-        config(['cashier.extended_vcode' => false]);
+        config(['cashier-fiuu.extended_vcode' => false]);
 
         $this->assertSame(
             md5('27.60ACMEOD8842f5bb0c8de146c67b44babbf4e6584cc0'),
@@ -91,7 +91,7 @@ class HashTest extends TestCase
 
     public function test_it_builds_a_recurring_record_in_the_documented_field_order(): void
     {
-        config(['cashier.record_type' => 'T', 'cashier.sub_merchant' => 'razer_demo']);
+        config(['cashier-fiuu.record_type' => 'T', 'cashier-fiuu.sub_merchant' => 'razer_demo']);
 
         $record = $this->fiuu->recurringRecord([
             'token' => '4966230349668855',

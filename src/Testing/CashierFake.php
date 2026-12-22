@@ -79,7 +79,7 @@ class CashierFake
         foreach (['pay_url', 'sandbox_pay_url', 'api_url', 'sandbox_api_url',
             'recurring_url', 'sandbox_recurring_url', 'card_url', 'sandbox_card_url',
             'card_api_url', 'sandbox_card_api_url'] as $key) {
-            if ($host = parse_url((string) config("cashier.{$key}"), PHP_URL_HOST)) {
+            if ($host = parse_url((string) config("cashier-fiuu.{$key}"), PHP_URL_HOST)) {
                 $hosts[] = $host.'/*';
             }
         }

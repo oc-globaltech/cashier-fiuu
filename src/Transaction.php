@@ -353,7 +353,7 @@ class Transaction extends Model
 
             if ($amount = $this->refundable()) {
                 $this->refunds()->create([
-                    'user_id' => $this->user_id,
+                    ...$this->only($this->owner()->getForeignKeyName()),
                     'subscription_id' => $this->subscription_id,
                     'order_id' => Cashier::orderId($this->owner ?? $this, 'rev'),
                     'type' => static::TYPE_REFUND,
@@ -378,7 +378,7 @@ class Transaction extends Model
     public function notificationKey(): string
     {
         return in_array($this->type, [static::TYPE_RECURRING, static::TYPE_CHARGE], true)
-            ? (string) config('cashier.recurring_callback_key', 'verify')
+            ? (string) config('cashier-fiuu.recurring_callback_key', 'verify')
             : 'secret';
     }
 
@@ -408,7 +408,7 @@ class Transaction extends Model
         // Fiuu settles refunds over days, so the refund is its own record and
         // starts pending. Only once Fiuu says 'success' is the money gone.
         $refund = $this->refunds()->create([
-            'user_id' => $this->user_id,
+            ...$this->only($this->owner()->getForeignKeyName()),
             'subscription_id' => $this->subscription_id,
             'order_id' => Cashier::orderId($this->owner ?? $this, 'rfd'),
             'type' => static::TYPE_REFUND,
@@ -537,7 +537,7 @@ class Transaction extends Model
      * Requery Fiuu and apply what it says, as the renewal command does.
      *
      * Safe to call while the customer is still on the payment page: until
-     * cashier.requery_after has passed, a refusal with no transaction ID only
+     * cashier-fiuu.requery_after has passed, a refusal with no transaction ID only
      * means Fiuu has no payment yet, so the row stays pending instead of
      * failing an order the customer is about to pay.
      *
@@ -549,7 +549,7 @@ class Transaction extends Model
 
         $status = static::statusFor((string) ($result['StatCode'] ?? ''));
 
-        $young = $this->created_at?->gt(\Carbon\Carbon::now()->subMinutes((int) config('cashier.requery_after', 120)));
+        $young = $this->created_at?->gt(\Carbon\Carbon::now()->subMinutes((int) config('cashier-fiuu.requery_after', 120)));
 
         if ($status === static::STATUS_FAILED && empty($result['TranID']) && $young) {
             return false;

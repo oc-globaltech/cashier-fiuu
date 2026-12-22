@@ -190,13 +190,13 @@ class SubscriptionBuilder
         $subscription = $this->createSubscription();
 
         $firstAmount = $subscription->onTrial()
-            ? (int) config('cashier.trial_charge')
+            ? (int) config('cashier-fiuu.trial_charge')
             : $this->amount * $this->quantity;
 
         Subscription::guardAgainstMinimum($firstAmount, $subscription->currency);
 
         $transaction = $subscription->transactions()->create([
-            'user_id' => $this->owner->getKey(),
+            $this->owner->getForeignKey() => $this->owner->getKey(),
             'order_id' => Cashier::orderId($this->owner, 'sub'),
             'type' => $subscription->onTrial()
                 ? Transaction::TYPE_VERIFICATION
@@ -207,7 +207,7 @@ class SubscriptionBuilder
         ]);
 
         return Checkout::make($this->owner, $transaction, Arr::except($options, ['channel']))
-            ->channel($options['channel'] ?? config('cashier.channel'));
+            ->channel($options['channel'] ?? config('cashier-fiuu.channel'));
     }
 
     /**
@@ -215,7 +215,7 @@ class SubscriptionBuilder
      */
     protected function createSubscription(): Subscription
     {
-        $currency = strtoupper($this->currency ?: config('cashier.currency'));
+        $currency = strtoupper($this->currency ?: config('cashier-fiuu.currency'));
 
         Subscription::guardAgainstMinimum($this->amount, $currency);
 
