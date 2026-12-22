@@ -787,7 +787,10 @@ class Subscription extends Model
      */
     public function consecutiveFailures(): int
     {
-        $paidAt = $this->transactions()->paid()->max('created_at');
+        $paidAt = $this->transactions()
+            ->paid()
+            ->where('type', '!=', Transaction::TYPE_REFUND)
+            ->max('created_at');
 
         return $this->transactions()
             ->where('type', Transaction::TYPE_RECURRING)

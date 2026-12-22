@@ -137,6 +137,78 @@ class RefundTest extends TestCase
     /**
      * Fiuu accepts the refund request, then settles it later with $outcome.
      */
+    public function test_voiding_a_payment_records_a_reversal_and_leaves_it_paid(): void
+    {
+        Http::fake(['*' => Http::response(['StatCode' => '00', 'TranID' => '77001'])]);
+
+        $transaction = $this->paidTransaction();
+        $stale = Transaction::find($transaction->id);
+
+        $transaction->void();
+        $stale->void();
+
+        $reversal = $transaction->refunds()->sole();
+
+        $this->assertTrue($transaction->refresh()->paid());
+        $this->assertTrue($reversal->paid());
+        $this->assertSame(Transaction::TYPE_REFUND, $reversal->type);
+        $this->assertSame($transaction->amount, $reversal->amount);
+        $this->assertSame(0, $transaction->refundable());
+    }
+
+    /**
+     * Money given back is not money taken, so dunning keeps its count.
+     */
+    public function test_a_void_does_not_restart_the_dunning_count(): void
+    {
+        Http::fake(['*' => Http::response(['StatCode' => '00'])]);
+
+        $payment = $this->paidTransaction();
+
+        $subscription = $payment->owner->subscriptions()->create([
+            'type' => 'default', 'plan' => 'pro', 'fiuu_status' => 'past_due',
+            'amount' => 5000, 'currency' => 'MYR', 'interval' => 'month',
+        ]);
+
+        $payment->forceFill(['subscription_id' => $subscription->id, 'created_at' => now()->subMinutes(2)])->save();
+
+        $payment->replicate()->forceFill([
+            'order_id' => 'ord-2', 'type' => Transaction::TYPE_RECURRING,
+            'status' => Transaction::STATUS_FAILED, 'created_at' => now()->subMinute(),
+        ])->save();
+
+        $this->assertSame(1, $subscription->consecutiveFailures());
+
+        $payment->void();
+
+        $this->assertSame(1, $subscription->consecutiveFailures());
+    }
+
+    public function test_a_refused_void_records_nothing(): void
+    {
+        Http::fake(['*' => Http::response(['StatCode' => '11'])]);
+
+        $transaction = $this->paidTransaction();
+
+        $transaction->void();
+
+        $this->assertTrue($transaction->refresh()->paid());
+        $this->assertSame(0, $transaction->refunds()->count());
+    }
+
+    public function test_voiding_a_payment_that_never_cleared_marks_it_failed(): void
+    {
+        Http::fake(['*' => Http::response(['StatCode' => '00'])]);
+
+        $transaction = $this->paidTransaction();
+        $transaction->forceFill(['status' => Transaction::STATUS_PENDING])->save();
+
+        $transaction->void();
+
+        $this->assertTrue($transaction->refresh()->failed());
+        $this->assertSame(0, $transaction->refunds()->count());
+    }
+
     protected function fakeRefunds(string $outcome): void
     {
         Http::fake([

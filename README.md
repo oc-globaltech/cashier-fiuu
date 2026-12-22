@@ -601,7 +601,7 @@ $transaction->capture(3000);    // or less; never more
 $transaction->void();           // release it instead
 ```
 
-Capturing turns the row into an ordinary charge, for the amount actually taken. `authorized()` tells the two apart, and `void()` also works on a payment you want to cancel outright — Fiuu allows that only on the day it was made, and it is a refund after that.
+Capturing turns the row into an ordinary charge, for the amount actually taken. `authorized()` tells the two apart, and `void()` also works on a payment you want to cancel outright — Fiuu allows that only on the day it was made, and it is a refund after that. A voided payment stays `paid`: the reversal is recorded in `$transaction->refunds`, already `paid`, for the amount not yet refunded. A voided hold becomes `failed`.
 
 Tell Fiuu before you start using pre-authorization; they enable it per merchant.
 
@@ -910,6 +910,9 @@ FIUU_SANDBOX_CARD_API_URL=
 - A payment confirmed after it was recorded as failed fires `PaymentPaidLate`,
   not `PaymentSucceeded`, and no longer starts, renews or revives its
   subscription. See [Late payments](#late-payments).
+- `void()` on a payment records a reversal in `$transaction->refunds` and
+  leaves the payment `paid`. It used to rewrite the payment to `failed`.
+  Voiding a hold still does.
 
 ## Upgrading to 1.3.2
 

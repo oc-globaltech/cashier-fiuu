@@ -275,6 +275,9 @@ class Transaction extends Model
      * Fiuu only allows this on the day the transaction was created; after
      * that it is a refund.
      *
+     * A payment stays paid, with the reversal recorded beside its refunds. A
+     * hold, or a payment that never cleared, took no money and becomes failed.
+     *
      * @return array<string, mixed>
      */
     public function void(): array
@@ -286,10 +289,44 @@ class Transaction extends Model
         $result = app(Fiuu::class)->reverse((string) $this->fiuu_id);
 
         if (($result['StatCode'] ?? null) === '00') {
-            $this->markAsFailed($result, 'Voided.');
+            $this->recordVoid($result);
         }
 
         return $result;
+    }
+
+    /**
+     * @param  array<string, mixed>  $result
+     */
+    protected function recordVoid(array $result): void
+    {
+        DB::transaction(function () use ($result) {
+            $fresh = $this->newQuery()->lockForUpdate()->findOrFail($this->getKey());
+
+            $this->setRawAttributes($fresh->getAttributes(), true);
+
+            if (! $this->paid() || $this->authorized()) {
+                $this->markAsFailed($result, 'Voided.');
+
+                return;
+            }
+
+            if ($amount = $this->refundable()) {
+                $this->refunds()->create([
+                    'user_id' => $this->user_id,
+                    'subscription_id' => $this->subscription_id,
+                    'order_id' => Cashier::orderId($this->owner ?? $this, 'rev'),
+                    'type' => static::TYPE_REFUND,
+                    'status' => static::STATUS_PAID,
+                    'amount' => $amount,
+                    'currency' => $this->currency,
+                    'payload' => $result,
+                    'paid_at' => \Carbon\Carbon::now(),
+                ]);
+
+                $this->syncRefundedAmount();
+            }
+        });
     }
 
     /**
