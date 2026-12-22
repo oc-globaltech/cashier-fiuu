@@ -215,6 +215,28 @@ Register the `notify` and `callback` URLs in your Fiuu merchant portal. Cashier 
 
 These routes are registered without the `web` middleware group, so they are not subject to CSRF verification.
 
+#### Handling notifications yourself
+
+A verified notification is settled inside Fiuu's request. To record it first
+and settle it from a queue, take it over in a service provider:
+
+```php
+Cashier::handleNotificationsUsing(function (Transaction $transaction, array $payload) {
+    $receipt = Receipt::create(['order_id' => $transaction->order_id, 'payload' => $payload]);
+
+    SettlePayment::dispatch($receipt);
+});
+```
+
+The callback gets every verified delivery, repeats included, so recognising a
+repeat is up to you. Fiuu is acknowledged when it returns; if it throws, Fiuu
+is not, and will retry. `WebhookHandled` does not fire. In the job, settle the
+payment as Cashier would have:
+
+```php
+$transaction->applyNotification($payload);
+```
+
 ### Scheduling renewals
 
 **Nothing recurs without this.** Schedule the renewal command in `routes/console.php`:
@@ -734,7 +756,7 @@ $invoice = $user->invoiceFor('Annual conference ticket', 5000);
 | Event | Fired when |
 | --- | --- |
 | `WebhookReceived` | Any payment notification arrives, before verification. |
-| `WebhookHandled` | A verified notification has been applied. |
+| `WebhookHandled` | A verified notification has been applied. Not fired when you handle notifications yourself. |
 | `PaymentSucceeded` | Fiuu confirmed a payment. |
 | `PaymentFailed` | Fiuu refused a payment. |
 | `PaymentPaidLate` | Fiuu took the money for a payment already recorded as failed. See [Late payments](#late-payments). |
@@ -978,6 +1000,9 @@ FIUU_SANDBOX_CARD_API_URL=
   `register()` method to load them from the package as before.
 - The published migrations take key types from your models, so UUID keys work.
   See [UUID keys](#uuid-keys). Integer keys are created as before.
+- New: `Cashier::handleNotificationsUsing()` hands verified notifications to
+  your application instead of settling them inline. See
+  [Handling notifications yourself](#handling-notifications-yourself).
 
 ## Upgrading to 1.3.2
 

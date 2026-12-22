@@ -81,6 +81,12 @@ class WebhookController extends Controller
             return new Response('Invalid signature.', 403);
         }
 
+        if (Cashier::$notificationHandler) {
+            call_user_func(Cashier::$notificationHandler, $transaction, $payload);
+
+            return $this->respond($payload);
+        }
+
         $transaction->applyNotification($payload);
 
         WebhookHandled::dispatch($payload);

@@ -52,6 +52,13 @@ class Cashier
     public static $orderIdGenerator;
 
     /**
+     * What handles a verified notification in place of settling it inline.
+     *
+     * @var (callable(Transaction, array<string, mixed>): mixed)|null
+     */
+    public static $notificationHandler;
+
+    /**
      * Find a billable model by its Fiuu card token.
      */
     public static function findBillable(?string $token): ?Model
@@ -189,6 +196,20 @@ class Cashier
     public static function generateOrderIdsUsing(callable $callback): void
     {
         static::$orderIdGenerator = $callback;
+    }
+
+    /**
+     * Take over verified notifications instead of settling them inline.
+     *
+     * The callback runs once per delivery, repeats included. Returning tells
+     * Fiuu to stop retrying, so record the payload first and throw if that
+     * fails; Transaction::applyNotification() settles it whenever you are ready.
+     *
+     * @param  callable(Transaction, array<string, mixed>): mixed  $callback
+     */
+    public static function handleNotificationsUsing(callable $callback): void
+    {
+        static::$notificationHandler = $callback;
     }
 
     /**

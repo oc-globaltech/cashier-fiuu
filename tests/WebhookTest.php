@@ -3,7 +3,9 @@
 namespace OcGlobalTech\CashierFiuu\Tests;
 
 use Illuminate\Support\Facades\Event;
+use OcGlobalTech\CashierFiuu\Cashier;
 use OcGlobalTech\CashierFiuu\Events\PaymentSucceeded;
+use OcGlobalTech\CashierFiuu\Events\WebhookHandled;
 use OcGlobalTech\CashierFiuu\Fiuu;
 use OcGlobalTech\CashierFiuu\Http\Controllers\WebhookController;
 use OcGlobalTech\CashierFiuu\Subscription;
@@ -160,6 +162,61 @@ class WebhookTest extends TestCase
         $this->assertTrue($transaction->refresh()->failed());
         $this->assertSame('INSUFFICIENT FUNDS', $transaction->error_description);
         $this->assertSame(Subscription::STATUS_PAST_DUE, $subscription->refresh()->fiuu_status);
+    }
+
+    public function test_an_application_can_take_over_a_verified_notification(): void
+    {
+        Event::fake([WebhookHandled::class]);
+
+        $transaction = $this->createUser()->checkout(5000)->transaction();
+        $payload = $this->payload($transaction);
+        $received = [];
+
+        Cashier::handleNotificationsUsing(function (Transaction $transaction, array $payload) use (&$received) {
+            $received[] = [$transaction->order_id, $payload];
+        });
+
+        // A repeat is the application's to recognise, so it is passed on too.
+        foreach ([1, 2] as $attempt) {
+            $this->post(route('cashier.notify'), $payload)
+                ->assertOk()->assertSee(WebhookController::ACKNOWLEDGEMENT);
+        }
+
+        $this->assertSame([$transaction->order_id, $transaction->order_id], array_column($received, 0));
+        $this->assertSame('00', $received[0][1]['status']);
+        $this->assertTrue($transaction->refresh()->pending());
+        Event::assertNotDispatched(WebhookHandled::class);
+
+        // What the application's queued job calls later.
+        $this->assertTrue($transaction->applyNotification($received[0][1]));
+        $this->assertTrue($transaction->refresh()->paid());
+    }
+
+    public function test_a_forged_notification_never_reaches_the_applications_handler(): void
+    {
+        Cashier::handleNotificationsUsing(fn () => $this->fail('An unverified notification was handed over.'));
+
+        $transaction = $this->createUser()->checkout(5000)->transaction();
+
+        $this->post(route('cashier.notify'), ['skey' => str_repeat('0', 32)] + $this->payload($transaction))
+            ->assertForbidden();
+    }
+
+    public function test_a_notification_the_handler_could_not_record_is_not_acknowledged(): void
+    {
+        Cashier::handleNotificationsUsing(fn () => throw new \RuntimeException('The database is away.'));
+
+        $transaction = $this->createUser()->checkout(5000)->transaction();
+
+        $this->post(route('cashier.notify'), $this->payload($transaction))
+            ->assertServerError()->assertDontSee(WebhookController::ACKNOWLEDGEMENT);
+    }
+
+    protected function tearDown(): void
+    {
+        Cashier::$notificationHandler = null;
+
+        parent::tearDown();
     }
 
     /**
