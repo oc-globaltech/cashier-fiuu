@@ -12,9 +12,12 @@ return new class extends Migration
         $owner = (new Cashier::$customerModel)->getForeignKey();
 
         Schema::create('transactions', function (Blueprint $table) use ($owner) {
-            $table->id();
-            $table->foreignId($owner)->nullable();
-            $table->foreignId('subscription_id')->nullable();
+            // The key takes the type the model uses: integer, UUID or ULID.
+            (new Cashier::$transactionModel)->getKeyType() === 'int'
+                ? $table->id()
+                : $table->foreignIdFor(Cashier::$transactionModel, 'id')->primary();
+            $table->foreignIdFor(Cashier::$customerModel)->nullable();
+            $table->foreignIdFor(Cashier::$subscriptionModel, 'subscription_id')->nullable();
             $table->string('order_id')->unique();
             $table->string('fiuu_id')->nullable()->index();
             $table->string('type');

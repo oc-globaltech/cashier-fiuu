@@ -2,9 +2,13 @@
 
 namespace OcGlobalTech\CashierFiuu\Tests;
 
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
 use OcGlobalTech\CashierFiuu\Cashier;
+use OcGlobalTech\CashierFiuu\CashierServiceProvider;
 use OcGlobalTech\CashierFiuu\Exceptions\InvalidConfiguration;
 use OcGlobalTech\CashierFiuu\Fiuu;
+use OcGlobalTech\CashierFiuu\PaymentMethod;
 use OcGlobalTech\CashierFiuu\Subscription;
 use OcGlobalTech\CashierFiuu\Transaction;
 
@@ -289,5 +293,48 @@ class DeveloperExperienceTest extends TestCase
             realpath(__DIR__.'/../database/migrations'),
             array_map('realpath', $this->app['migrator']->paths())
         );
+    }
+
+    /**
+     * An application may bill one-off payments and own its subscriptions table.
+     */
+    public function test_the_transactions_migrations_can_be_published_alone(): void
+    {
+        $files = array_map('basename', array_keys(
+            CashierServiceProvider::pathsToPublish(CashierServiceProvider::class, 'cashier-fiuu-transactions')
+        ));
+
+        $this->assertSame([
+            '2024_01_01_000003_create_transactions_table.php',
+            '2024_01_01_000004_add_refund_columns.php',
+        ], $files);
+    }
+
+    public function test_a_one_off_payment_settles_without_card_columns_or_subscriptions(): void
+    {
+        Cashier::useCustomerModel(CardlessUser::class);
+        Schema::drop('subscriptions');
+        Schema::table('users', fn (Blueprint $table) => $table->renameColumn('fiuu_token', 'other_token'));
+
+        $transaction = CardlessUser::create()->checkout(5000)->transaction();
+
+        Cashier::fake()->settle($transaction, 'TK_1');
+
+        $this->assertTrue($transaction->refresh()->paid());
+
+        Schema::table('users', fn (Blueprint $table) => $table->renameColumn('other_token', 'fiuu_token'));
+    }
+}
+
+class CardlessUser extends User
+{
+    public function getForeignKey(): string
+    {
+        return 'user_id';
+    }
+
+    public function updateDefaultPaymentMethodFromExtraP(array $extraP): ?PaymentMethod
+    {
+        return null;
     }
 }

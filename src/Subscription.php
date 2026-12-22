@@ -61,7 +61,7 @@ class Subscription extends Model
 
     public function transactions(): HasMany
     {
-        return $this->hasMany(Cashier::$transactionModel)->orderByDesc('created_at');
+        return $this->hasMany(Cashier::$transactionModel, 'subscription_id')->orderByDesc('created_at');
     }
 
     public function latestTransaction(): ?Transaction

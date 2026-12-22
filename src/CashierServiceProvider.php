@@ -66,6 +66,13 @@ class CashierServiceProvider extends ServiceProvider
         $this->publishes([
             __DIR__.'/../database/migrations' => $this->app->databasePath('migrations'),
         ], 'cashier-fiuu-migrations');
+
+        // For an application that owns its subscriptions table, or keeps the
+        // customer's card details somewhere else.
+        $this->publishes([
+            __DIR__.'/../database/migrations/2024_01_01_000003_create_transactions_table.php' => $this->app->databasePath('migrations/2024_01_01_000003_create_transactions_table.php'),
+            __DIR__.'/../database/migrations/2024_01_01_000004_add_refund_columns.php' => $this->app->databasePath('migrations/2024_01_01_000004_add_refund_columns.php'),
+        ], 'cashier-fiuu-transactions');
     }
 
     protected function registerCommands(): void

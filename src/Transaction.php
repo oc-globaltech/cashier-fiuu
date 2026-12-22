@@ -353,8 +353,7 @@ class Transaction extends Model
 
             if ($amount = $this->refundable()) {
                 $this->refunds()->create([
-                    ...$this->only($this->owner()->getForeignKeyName()),
-                    'subscription_id' => $this->subscription_id,
+                    ...$this->only($this->owner()->getForeignKeyName(), 'subscription_id'),
                     'order_id' => Cashier::orderId($this->owner ?? $this, 'rev'),
                     'type' => static::TYPE_REFUND,
                     'status' => static::STATUS_PAID,
@@ -408,8 +407,7 @@ class Transaction extends Model
         // Fiuu settles refunds over days, so the refund is its own record and
         // starts pending. Only once Fiuu says 'success' is the money gone.
         $refund = $this->refunds()->create([
-            ...$this->only($this->owner()->getForeignKeyName()),
-            'subscription_id' => $this->subscription_id,
+            ...$this->only($this->owner()->getForeignKeyName(), 'subscription_id'),
             'order_id' => Cashier::orderId($this->owner ?? $this, 'rfd'),
             'type' => static::TYPE_REFUND,
             'status' => static::STATUS_PENDING,

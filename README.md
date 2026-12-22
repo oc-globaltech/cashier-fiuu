@@ -87,6 +87,19 @@ No migration runs until you publish it. If you bill a model other than
 `App\Models\User`, [name it](#billable-model) before you migrate: the
 migrations take its table and foreign key from `Cashier::$customerModel`.
 
+To take one-off payments without the package's subscriptions table or its card
+columns on your customer, publish only the transactions table:
+
+```bash
+php artisan vendor:publish --tag="cashier-fiuu-transactions"
+```
+
+Fiuu may still send a card token, so override
+`updateDefaultPaymentMethodFromExtraP()` on your billable model to store it
+elsewhere, or return `null` to drop it. Without a subscriptions table, do not
+schedule `cashier:renew`: call `reconcile()` on pending payments and
+`refundStatus()` on pending refunds yourself.
+
 Publish the configuration file to `config/cashier-fiuu.php`:
 
 ```bash
@@ -165,6 +178,27 @@ Cashier uses your model's `getForeignKey()` to resolve relationship columns, so 
 The `subscribed` middleware asks the signed-in user, so if that is not your billable model, give it a `subscribed()` method that asks the one that is.
 
 If your billable model uses soft deletes, `Cashier::findBillable()` will search trashed records too.
+
+### UUID keys
+
+The migrations give each key and foreign key the type its model uses. For UUID
+keys, extend the models and register them **before** you migrate:
+
+```php
+use Illuminate\Database\Eloquent\Concerns\HasUuids;
+
+class Transaction extends \OcGlobalTech\CashierFiuu\Transaction
+{
+    use HasUuids;
+}
+
+Cashier::useTransactionModel(Transaction::class);
+Cashier::useSubscriptionModel(Subscription::class);   // extended the same way
+```
+
+Your customer model's own key decides the type of the customer column. If you
+name a subclass anything else, set its `$table`. Tables that already exist are
+not converted.
 
 ### Webhooks
 
@@ -942,6 +976,8 @@ FIUU_SANDBOX_CARD_API_URL=
   now: the file names are the same, so tables you already have are not created
   again. Or set `Cashier::$runsMigrations = true` in a service provider's
   `register()` method to load them from the package as before.
+- The published migrations take key types from your models, so UUID keys work.
+  See [UUID keys](#uuid-keys). Integer keys are created as before.
 
 ## Upgrading to 1.3.2
 
