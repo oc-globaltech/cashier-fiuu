@@ -107,6 +107,7 @@ Cashier Fiuu follows semantic versioning. Releases are tagged `v1.3.2`, and each
 
 | Branch | Latest release | Laravel |
 | ------ | -------------- | ------- |
+| `1.4`  | not released   | 10 - 13 |
 | `1.3`  | `v1.3.2`       | 10 - 13 |
 | `1.2`  | `v1.2.0`       | 10 - 13 |
 | `1.1`  | `v1.1.0`       | 10 - 13 |
@@ -115,7 +116,7 @@ Cashier Fiuu follows semantic versioning. Releases are tagged `v1.3.2`, and each
 Requiring `^1.0` picks up every 1.x release, which is what you want. Composer resolves from the tags, so the branch names only matter if you track unreleased work:
 
 ```bash
-composer require oc-globaltech/cashier-fiuu:dev-1.3
+composer require oc-globaltech/cashier-fiuu:1.4.x-dev
 ```
 
 That needs `"minimum-stability": "dev"` and `"prefer-stable": true` in your application, and it moves under you. Pin a tag for anything you deploy.
