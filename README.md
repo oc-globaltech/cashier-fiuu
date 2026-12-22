@@ -781,8 +781,15 @@ composer test
 composer analyse   # Larastan, level 5
 ```
 
-CI runs both on every push and pull request, across Laravel 10 to 13, and
-once with the lowest versions `composer.json` allows. Existing type noise is
+The tests use SQLite in memory. To run them on Postgres, name an empty
+database; **everything in it is dropped before each test**:
+
+```bash
+CASHIER_TEST_PGSQL_URL=pgsql://user:password@127.0.0.1:5432/cashier_test composer test
+```
+
+CI runs both on every push and pull request, across Laravel 10 to 13, once
+with the lowest versions `composer.json` allows, and once on Postgres. Existing type noise is
 kept in `phpstan-baseline.neon`; new code should not add to it.
 
 ## The Fiuu API

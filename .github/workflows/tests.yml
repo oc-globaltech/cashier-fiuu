@@ -61,6 +61,39 @@ jobs:
         env:
           CASHIER_TEST_NOW: ${{ matrix.now }}
 
+  # SQLite ignores row locks and column types, so the suite also runs on Postgres.
+  postgres:
+    name: Postgres
+    runs-on: ubuntu-24.04
+
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_PASSWORD: password
+          POSTGRES_DB: cashier_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          extensions: intl, pdo_pgsql
+          coverage: none
+
+      - run: composer update --prefer-dist --no-interaction --no-progress
+
+      - run: vendor/bin/phpunit
+        env:
+          CASHIER_TEST_PGSQL_URL: pgsql://postgres:password@127.0.0.1:5432/cashier_test
+
   analyse:
     name: Static analysis
     runs-on: ubuntu-24.04

@@ -24,6 +24,11 @@ abstract class TestCase extends Orchestra
 
         Cashier::useCustomerModel(User::class);
 
+        // Unlike SQLite's, this database outlives the test.
+        if (getenv('CASHIER_TEST_PGSQL_URL')) {
+            Schema::dropAllTables();
+        }
+
         Schema::create('users', function (Blueprint $table) {
             $table->id();
             $table->string('name')->nullable();
@@ -43,7 +48,12 @@ abstract class TestCase extends Orchestra
     protected function defineEnvironment($app): void
     {
         $app['config']->set('database.default', 'testing');
-        $app['config']->set('database.connections.testing', [
+        // Everything in the Postgres database is dropped before every test.
+        $app['config']->set('database.connections.testing', getenv('CASHIER_TEST_PGSQL_URL') ? [
+            'driver' => 'pgsql',
+            'url' => getenv('CASHIER_TEST_PGSQL_URL'),
+            'prefix' => '',
+        ] : [
             'driver' => 'sqlite',
             'database' => ':memory:',
             'prefix' => '',
