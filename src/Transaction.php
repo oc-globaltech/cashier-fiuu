@@ -603,31 +603,97 @@ class Transaction extends Model
             throw new FiuuRequestFailed('Cannot capture a transaction that Fiuu never assigned an ID.');
         }
 
-        if (! $this->authorized() || ! $this->paid()) {
-            throw new FiuuRequestFailed('Only money held on a card can be captured.');
-        }
+        // Written down before it is sent. Fiuu lets one hold be captured in
+        // parts, so sending it again after a lost answer could take it twice.
+        [$amount, $unanswered] = $this->whileHeld(function () use ($amount) {
+            $unanswered = $this->payload['capturing'] ?? null;
+            $amount ??= $unanswered ?? $this->amount;
 
-        $amount ??= $this->amount;
+            if ($amount < 1 || $amount > $this->amount) {
+                throw new FiuuRequestFailed('Cannot capture more than was held.');
+            }
 
-        if ($amount < 1 || $amount > $this->amount) {
-            throw new FiuuRequestFailed('Cannot capture more than was held.');
-        }
+            if ($unanswered && $unanswered !== $amount) {
+                throw new FiuuRequestFailed("Fiuu has not answered an earlier capture of {$unanswered}. Capture that amount again to find out.");
+            }
 
-        $fiuu = app(Fiuu::class);
+            $this->forceFill(['payload' => ['capturing' => $amount] + ($this->payload ?? [])])->save();
 
-        $result = $fiuu->capture((string) $this->fiuu_id, $fiuu->formatAmount($amount));
+            return [$amount, $unanswered !== null];
+        });
 
-        if (($result['StatCode'] ?? null) === '00') {
-            $this->forceFill([
-                // Still a payment made on the hosted page, so Fiuu keeps signing
-                // its notifications the way it did for the hold.
-                'type' => static::TYPE_CHECKOUT,
-                'amount' => $amount,
-                'payload' => $result,
-            ])->save();
-        }
+        return $this->whileHeld(function () use ($amount, $unanswered) {
+            $fiuu = app(Fiuu::class);
+
+            if ($unanswered) {
+                $result = $this->requery();
+                $state = strtolower((string) ($result['StatName'] ?? ''));
+
+                if (in_array($state, ['captured', 'settled'], true)) {
+                    return $this->recordCapture($amount, $result);
+                }
+
+                if ($state !== 'authorized') {
+                    throw FiuuRequestFailed::unverifiable((string) $this->order_id);
+                }
+            }
+
+            $result = $fiuu->capture((string) $this->fiuu_id, $fiuu->formatAmount($amount));
+            $code = $result['StatCode'] ?? null;
+
+            if ($code === '00') {
+                return $this->recordCapture($amount, $result);
+            }
+
+            // 24 is captured already and 99 a general error. Any other code is
+            // a plain no, which leaves the hold as it was.
+            if ($code !== null && ! in_array($code, ['24', '99'], true)) {
+                $this->forceFill(['payload' => Arr::except($this->payload ?? [], 'capturing') ?: null])->save();
+            }
+
+            return $result;
+        });
+    }
+
+    /**
+     * @param  array<string, mixed>  $result
+     * @return array<string, mixed>
+     */
+    protected function recordCapture(int $amount, array $result): array
+    {
+        $this->forceFill([
+            // Still a payment made on the hosted page, so Fiuu keeps signing
+            // its notifications the way it did for the hold.
+            'type' => static::TYPE_CHECKOUT,
+            'amount' => $amount,
+            'payload' => Arr::except($result, ['token', 'ccbrand', 'cclast4']),
+        ])->save();
 
         return $result;
+    }
+
+    /**
+     * Do something with money that is held, one request at a time and only
+     * while it still is, whatever this copy of the row says.
+     *
+     * @template TResult
+     *
+     * @param  \Closure(): TResult  $callback
+     * @return TResult
+     */
+    protected function whileHeld(\Closure $callback): mixed
+    {
+        return $this->getConnection()->transaction(function () use ($callback) {
+            $fresh = $this->newQuery()->lockForUpdate()->findOrFail($this->getKey());
+
+            $this->setRawAttributes($fresh->getAttributes(), true);
+
+            if (! $this->authorized() || ! $this->paid()) {
+                throw new FiuuRequestFailed('This money is not held on a card, or no longer.');
+            }
+
+            return $callback();
+        });
     }
 
     /**
@@ -645,6 +711,19 @@ class Transaction extends Model
     {
         if (! $this->fiuu_id) {
             throw new FiuuRequestFailed('Cannot void a transaction that Fiuu never assigned an ID.');
+        }
+
+        if ($this->authorized() && $this->paid()) {
+            return $this->whileHeld(function () {
+                $result = app(Fiuu::class)->reverse((string) $this->fiuu_id);
+
+                // 22 is a duplicate request: the answer to the first was lost.
+                if (in_array($result['StatCode'] ?? null, ['00', '22'], true)) {
+                    $this->recordVoid($result, null);
+                }
+
+                return $result;
+            });
         }
 
         $reversal = $this->reserveReversal();

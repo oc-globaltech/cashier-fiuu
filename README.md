@@ -445,6 +445,12 @@ $payment = $transaction->asPayment();
 $payment->isSuccessful();          // bool
 $payment->isPending();             // bool
 $payment->requiresConfirmation();  // bool — true when 3-D Secure may be needed
+$payment->amount();                // "RM 50.00"
+$payment->rawAmount();             // 5000
+$payment->refresh();               // read it again, asking Fiuu unless it was paid
+
+$payment->capture();               // take money held on the card, or part of it
+$payment->cancel();                // release it instead
 
 $payment->authenticate(['return_url' => route('cashier.return')]);
 $payment->verifyCard('12', '2030');
@@ -743,6 +749,8 @@ $transaction->capture();        // take the whole amount held
 $transaction->capture(3000);    // or less; never more
 $transaction->void();           // release it instead
 ```
+
+A hold is captured once. If Fiuu's answer never arrives, call `capture()` again: it asks Fiuu whether the money was taken before it sends anything. `capture()` and `void()` throw `FiuuRequestFailed` once the money is no longer held.
 
 Capturing turns the row into an ordinary `checkout` payment, for the amount actually taken. `authorized()` tells the two apart, and `void()` also works on a payment you want to cancel outright — Fiuu allows that only on the day it was made, and it is a refund after that. A voided payment stays `paid`: the reversal is recorded in `$transaction->refunds`, already `paid`, for the amount not yet refunded. While a refund of it is pending, `void()` throws. If Fiuu's answer never arrives, the reversal stays pending with the money reserved until you call `void()` again. A voided hold becomes `failed`.
 

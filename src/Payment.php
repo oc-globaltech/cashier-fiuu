@@ -2,6 +2,7 @@
 
 namespace OcGlobalTech\CashierFiuu;
 
+use OcGlobalTech\CashierFiuu\Exceptions\FiuuRequestFailed;
 use OcGlobalTech\CashierFiuu\Exceptions\IncompletePayment;
 
 /**
@@ -127,6 +128,57 @@ class Payment
     public function transaction(): Transaction
     {
         return $this->transaction;
+    }
+
+    /**
+     * The amount in minor units.
+     */
+    public function rawAmount(): int
+    {
+        return $this->transaction->amount;
+    }
+
+    /**
+     * Take money that is held on the card: all of it, or less.
+     *
+     * @return array<string, mixed> Fiuu's answer
+     */
+    public function capture(?int $amount = null): array
+    {
+        return $this->transaction->capture($amount);
+    }
+
+    /**
+     * Release money that is held on the card.
+     *
+     * A payment already taken has to be refunded or voided on its transaction.
+     *
+     * @return array<string, mixed> Fiuu's answer
+     */
+    public function cancel(): array
+    {
+        if (! $this->transaction->authorized() || ! $this->transaction->paid()) {
+            throw new FiuuRequestFailed('Only money that is held on a card can be released.');
+        }
+
+        return $this->transaction->void();
+    }
+
+    /**
+     * Read the payment again, asking Fiuu about it unless it was paid.
+     *
+     * @return $this
+     */
+    public function refresh(): static
+    {
+        $this->transaction->refresh();
+
+        if (! $this->transaction->paid()) {
+            $this->transaction->reconcile();
+            $this->transaction->refresh();
+        }
+
+        return $this;
     }
 
     /**
