@@ -784,7 +784,7 @@ $invoice = $user->invoiceFor('Annual conference ticket', 5000);
 
 | Event | Fired when |
 | --- | --- |
-| `WebhookReceived` | Any payment notification arrives, before verification. |
+| `WebhookReceived` | A payment notification with a valid signature arrived. |
 | `WebhookHandled` | A verified notification has been applied. Not fired when you handle notifications yourself. |
 | `PaymentSucceeded` | Fiuu confirmed a payment. |
 | `PaymentFailed` | Fiuu refused a payment. |
@@ -815,25 +815,36 @@ Event::listen(function (PaymentFailed $event) {
 Fiuu can confirm a payment after it was recorded as failed: the customer
 retried a declined card on the same order, or the confirmation came after the
 payment was written off. The transaction becomes `paid` and `PaymentPaidLate`
-fires in place of `PaymentSucceeded`. No subscription starts or renews and no
-card is stored, because the subscription may have ended or been billed again.
-One that is past due stays due, so the next `cashier:renew` charges it again.
+fires in place of `PaymentSucceeded`.
 
-**Listen for it: you hold money for something not delivered.** Refund it, or
-deliver after all:
+A renewal still pays for the period it was meant for, so the customer is not
+charged again, and `$event->renewed` is true. If the subscription has ended
+since, it stays ended, and the period paid for becomes its grace period.
+
+For anything else `$event->renewed` is false: a first payment, a plan change, or
+a renewal whose retry was paid already. No subscription starts or moves and no
+card is stored. **Listen for it: you hold money for something not delivered.**
+Refund it, or deliver after all:
 
 ```php
 use OcGlobalTech\CashierFiuu\Events\PaymentPaidLate;
 
 Event::listen(function (PaymentPaidLate $event) {
+    if ($event->renewed) {
+        return;
+    }
+
     RefundLatePayment::dispatch($event->transaction)->afterCommit();
 });
 ```
 
 To deliver, call `$transaction->storeToken($event->card)`, then
 `$subscription->recordFirstPayment($transaction)` to start the subscription or
-`recordSuccessfulPayment($transaction)` to renew it. Fiuu hands the card over
-only once: without it a started subscription has nothing to charge.
+`recordSuccessfulPayment($transaction)` to renew it. Without the card a started
+subscription has nothing to charge.
+
+If a retry is on its way to Fiuu when the first renewal turns out to be paid, it
+cannot be called back. Should it be paid too, it buys the period after.
 
 ### Unanswered charges
 
@@ -1049,8 +1060,11 @@ FIUU_SANDBOX_CARD_API_URL=
   signed notification itself has to fake that lookup; `Cashier::fake()` does.
 - `$transaction->payload` no longer holds `extraP`, nor do the payment events.
 - A payment confirmed after it was recorded as failed fires `PaymentPaidLate`,
-  not `PaymentSucceeded`, and no longer starts, renews or revives its
-  subscription. See [Late payments](#late-payments).
+  not `PaymentSucceeded`, and no longer starts or revives its subscription. A
+  renewal still counts, and sets `$event->renewed`: do not refund that one. See
+  [Late payments](#late-payments).
+- `WebhookReceived` fires once the signature is checked. It no longer fires for
+  forged notifications or unknown orders.
 - `void()` on a payment records a reversal in `$transaction->refunds` and
   leaves the payment `paid`. It used to rewrite the payment to `failed`.
   Voiding a hold still does.

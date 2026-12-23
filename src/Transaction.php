@@ -232,9 +232,15 @@ class Transaction extends Model
             }
 
             if ($this->failed()) {
+                $subscription = $this->subscriptionStillOwed();
+
                 $this->markAsPaid($payload);
 
-                Events\PaymentPaidLate::dispatch($this, $card);
+                // A subscription that ended stays ended: only the customer may
+                // have it charged again. They keep the period they paid for.
+                $subscription?->recordSuccessfulPayment($this, $subscription->canceled());
+
+                Events\PaymentPaidLate::dispatch($this, $card, $subscription !== null);
 
                 return true;
             }
@@ -331,6 +337,28 @@ class Transaction extends Model
         Events\PaymentMismatched::dispatch($this, $payload);
 
         return true;
+    }
+
+    /**
+     * The subscription whose period this failed renewal was for, if nothing
+     * has paid for that period since.
+     */
+    protected function subscriptionStillOwed(): ?Subscription
+    {
+        if ($this->type !== static::TYPE_RECURRING || isset($this->payload['swap_from'])) {
+            return null;
+        }
+
+        /** @var Subscription|null $subscription */
+        $subscription = $this->subscription;
+
+        $paidSince = $subscription?->transactions()
+            ->paid()
+            ->where('type', '!=', static::TYPE_REFUND)
+            ->where('created_at', '>', $this->created_at)
+            ->exists();
+
+        return $paidSince ? null : $subscription;
     }
 
     /**

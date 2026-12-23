@@ -9,9 +9,10 @@ use OcGlobalTech\CashierFiuu\Transaction;
 /**
  * Fiuu took the money for a payment already recorded as failed.
  *
- * Nothing was delivered for it: no card is stored and no subscription moves.
- * The listener decides whether to refund it or deliver after all. Fiuu hands
- * the card over only once, so $card is the listener's one chance to store it.
+ * If $renewed is true it was a renewal, and it has paid for the period it was
+ * meant for: do not refund it. Otherwise nothing was delivered, no card is
+ * stored and no subscription moved, and the listener decides whether to refund
+ * it or deliver after all.
  */
 class PaymentPaidLate
 {
@@ -20,7 +21,7 @@ class PaymentPaidLate
     /**
      * @param  array<string, mixed>  $card  pass it to Transaction::storeToken()
      */
-    public function __construct(public Transaction $transaction, public array $card = [])
+    public function __construct(public Transaction $transaction, public array $card = [], public bool $renewed = false)
     {
     }
 }

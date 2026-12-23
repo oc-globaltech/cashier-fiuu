@@ -407,28 +407,111 @@ class SettlementTest extends TestCase
         Event::assertNotDispatched(FailureReportedAfterPaid::class);
     }
 
-    public function test_a_payment_confirmed_after_the_write_off_is_recorded_but_renews_nothing(): void
+    public function test_a_failed_renewal_that_was_paid_after_all_pays_for_its_period(): void
     {
         Event::fake([PaymentPaidLate::class, PaymentSucceeded::class, SubscriptionRenewed::class]);
+        Http::fake(['*' => Http::response([['status' => 'accepted', 'tranID' => 77002]])]);
 
         $subscription = $this->paidSubscription();
         $renewal = $this->pendingRenewal($subscription);
 
+        $this->notify($renewal, '11')->assertOk();
+        $this->assertTrue($subscription->refresh()->pastDue());
+
+        $this->notify($renewal)->assertOk();
+        $this->notify($renewal)->assertOk();
+
+        $this->assertTrue($subscription->refresh()->active());
+        $this->assertFalse($subscription->pastDue());
+
+        // Not charged again for it.
+        $this->travel(2)->days();
+        $this->artisan('cashier:renew')->assertSuccessful();
+        $this->assertFalse($subscription->hasPendingPayment());
+
+        Event::assertDispatchedTimes(SubscriptionRenewed::class, 1);
+        Event::assertDispatchedTimes(PaymentPaidLate::class, 1);
+        Event::assertDispatched(PaymentPaidLate::class, fn (PaymentPaidLate $event) => $event->renewed);
+        Event::assertNotDispatched(PaymentSucceeded::class);
+    }
+
+    /**
+     * The customer may have canceled it, so it must not be charged again.
+     */
+    public function test_a_late_renewal_does_not_revive_a_subscription_that_ended(): void
+    {
         config()->set('cashier-fiuu.max_retries', 1);
+
+        $subscription = $this->paidSubscription();
+        $renewal = $this->pendingRenewal($subscription);
+
         $renewal->settle(Transaction::STATUS_FAILED, [], [], 'Abandoned');
         $this->assertTrue($subscription->refresh()->ended());
 
         $this->notify($renewal, '00', ['extraP' => '{"token":"tok_late"}'])->assertOk();
-        $this->notify($renewal)->assertOk();
 
-        $this->assertTrue($renewal->refresh()->paid());
-        $this->assertTrue($subscription->refresh()->ended());
+        $this->assertTrue($subscription->refresh()->onGracePeriod());
         $this->assertSame('tok_123', $subscription->fiuu_token);
 
-        Event::assertDispatchedTimes(PaymentPaidLate::class, 1);
-        Event::assertDispatched(PaymentPaidLate::class, fn (PaymentPaidLate $event) => $event->transaction->is($renewal));
-        Event::assertNotDispatched(PaymentSucceeded::class);
-        Event::assertNotDispatched(SubscriptionRenewed::class);
+        $this->travel(40)->days();
+        $this->artisan('cashier:renew')->assertSuccessful();
+        $this->assertTrue($subscription->refresh()->ended());
+        $this->assertFalse($subscription->hasPendingPayment());
+    }
+
+    /**
+     * The retry already paid for the period, so this money is owed back.
+     */
+    public function test_a_late_renewal_after_a_paid_retry_moves_nothing(): void
+    {
+        $subscription = $this->paidSubscription();
+        $first = $this->pendingRenewal($subscription);
+        $this->notify($first, '11')->assertOk();
+
+        $this->travel(1)->days();
+        $retry = $this->pendingRenewal($subscription);
+        $this->notify($retry, '00', ['tranID' => '77002'])->assertOk();
+        $billing = $subscription->refresh()->next_billing_at;
+
+        Event::fake([PaymentPaidLate::class]);
+        $this->notify($first)->assertOk();
+
+        $this->assertTrue($first->refresh()->paid());
+        $this->assertTrue($billing->equalTo($subscription->refresh()->next_billing_at));
+        Event::assertDispatched(PaymentPaidLate::class, fn (PaymentPaidLate $event) => ! $event->renewed);
+    }
+
+    /**
+     * The retry cannot be called back, so two payments buy two periods.
+     */
+    public function test_a_late_renewal_while_its_retry_is_pending_loses_neither_payment(): void
+    {
+        $subscription = $this->paidSubscription();
+        $first = $this->pendingRenewal($subscription);
+        $this->notify($first, '11')->assertOk();
+
+        $this->travel(1)->days();
+        $retry = $this->pendingRenewal($subscription);
+
+        $this->notify($first)->assertOk();
+        $billing = $subscription->refresh()->next_billing_at;
+        $this->assertTrue($billing->isFuture());
+
+        $this->notify($retry, '00', ['tranID' => '77002'])->assertOk();
+        $this->assertTrue($subscription->addInterval($billing)->equalTo($subscription->refresh()->next_billing_at));
+    }
+
+    public function test_a_plan_change_paid_late_is_not_a_renewal(): void
+    {
+        $subscription = $this->paidSubscription();
+        $change = $this->pendingRenewal($subscription, ['payload' => ['swap_from' => ['plan' => 'pro', 'amount' => 2900]]]);
+        $billing = $subscription->refresh()->next_billing_at;
+
+        $this->notify($change, '11')->assertOk();
+        $this->notify($change)->assertOk();
+
+        $this->assertTrue($change->refresh()->paid());
+        $this->assertTrue($billing->equalTo($subscription->refresh()->next_billing_at));
     }
 
     /**
