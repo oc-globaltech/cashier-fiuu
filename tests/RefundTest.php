@@ -44,20 +44,56 @@ class RefundTest extends TestCase
     }
 
     /**
-     * Accepting a refund reserves money, so an unsigned answer is not enough.
+     * Fiuu may be paying it. Calling it refused would free the money, and the
+     * next refund would pay the customer a second time.
      */
-    public function test_a_refund_response_with_a_bad_signature_is_refused(): void
+    public function test_a_refund_whose_answer_is_unclear_keeps_its_money_reserved(): void
     {
-        Http::fake(['*' => fn (Request $request) => Http::response(
-            ['Status' => '22', 'RefundID' => '9001', 'Signature' => str_repeat('0', 32)]
-        )]);
+        $answers = [
+            'bad signature' => ['Status' => '22', 'RefundID' => '9001', 'Signature' => str_repeat('0', 32)],
+            'nothing recognisable' => [],
+        ];
+        $reply = [];
+        $references = [];
 
-        $transaction = $this->paidTransaction();
+        Http::fake(['*' => function (Request $request) use (&$reply, &$references) {
+            if (str_contains($request->url(), 'q_by_refID')) {
+                return Http::response(['RefundID' => '9001', 'Status' => 'success']);
+            }
 
-        $transaction->refund(2000);
+            $references[] = $request['RefID'];
 
-        $this->assertTrue($transaction->refunds()->first()->failed());
-        $this->assertSame(0, $transaction->refresh()->refunded_amount);
+            return Http::response($reply);
+        }]);
+
+        foreach ($answers as $case => $reply) {
+            $payment = $this->paidTransaction('ord-'.$case);
+            $references = [];
+
+            $payment->refund(2000);
+            $payment->refund(2000);
+
+            $refund = $payment->refunds()->sole();
+            $this->assertTrue($refund->pending(), $case);
+            $this->assertSame([$refund->order_id, $refund->order_id], $references, $case);
+            $this->assertSame(3000, $payment->refresh()->refundable(), $case);
+
+            $refund->refundStatus();
+
+            $this->assertTrue($refund->refresh()->paid(), $case);
+            $this->assertSame(2000, $payment->refresh()->refunded_amount, $case);
+        }
+    }
+
+    public function test_a_refund_fiuu_answers_as_failed_gives_the_money_back_to_the_balance(): void
+    {
+        Http::fake(['*' => fn (Request $request) => Http::response($this->acceptance($request, '11'))]);
+
+        $payment = $this->paidTransaction();
+        $payment->refund(2000);
+
+        $this->assertTrue($payment->refunds()->sole()->failed());
+        $this->assertSame(5000, $payment->refresh()->refundable());
     }
 
     public function test_a_refund_fiuu_refuses_is_never_counted(): void
@@ -146,8 +182,14 @@ class RefundTest extends TestCase
         $stale = Transaction::find($transaction->id);
 
         $transaction->void();
-        $stale->void();
 
+        try {
+            $stale->void();
+            $this->fail('A voided payment was voided again.');
+        } catch (FiuuRequestFailed) {
+        }
+
+        Http::assertSentCount(1);
         $reversal = $transaction->refunds()->sole();
 
         $this->assertTrue($transaction->refresh()->paid());
@@ -157,44 +199,64 @@ class RefundTest extends TestCase
         $this->assertSame(0, $transaction->refundable());
     }
 
-    public function test_voiding_a_partly_refunded_payment_records_only_the_rest(): void
+    /**
+     * A reversal names no amount, so after a refund it could give back more
+     * than was paid.
+     */
+    public function test_a_payment_that_was_refunded_is_not_voided(): void
+    {
+        Http::fake(['*' => Http::response(['StatCode' => '00'])]);
+
+        foreach ([
+            'pending' => [1000, Transaction::STATUS_PENDING],
+            'in part' => [2000, Transaction::STATUS_PAID],
+            'in full' => [5000, Transaction::STATUS_PAID],
+        ] as $case => [$amount, $status]) {
+            $payment = $this->paidTransaction('ord-'.$case);
+            $this->refundRow($payment, $amount, $status);
+
+            try {
+                $payment->void();
+                $this->fail("The void was not refused: {$case}.");
+            } catch (FiuuRequestFailed $e) {
+                $this->assertStringContainsString('refund', $e->getMessage());
+            }
+
+            $this->assertSame(1, $payment->refunds()->count(), $case);
+        }
+
+        Http::assertNothingSent();
+    }
+
+    public function test_a_payment_whose_refund_was_refused_can_still_be_voided(): void
     {
         Http::fake(['*' => Http::response(['StatCode' => '00'])]);
 
         $payment = $this->paidTransaction();
         $payment->forceFill(['subscription_id' => 7, 'currency' => 'SGD'])->save();
-        $this->refundRow($payment, 2000, Transaction::STATUS_PAID);
         $this->refundRow($payment, 1000, Transaction::STATUS_FAILED);
 
         $payment->void();
 
         $reversal = $payment->refunds()->latest('id')->first();
 
-        $this->assertSame(3000, $reversal->amount);
+        $this->assertSame(5000, $reversal->amount);
         $this->assertSame('SGD', $reversal->currency);
         $this->assertEquals(7, $reversal->subscription_id);
-        $this->assertSame(5000, $payment->refresh()->refunded_amount);
     }
 
     /**
-     * How much a reversal gives back is unknown until Fiuu settles the refund.
+     * No code is no answer: Fiuu may have voided it.
      */
-    public function test_a_payment_is_not_voided_while_a_refund_is_pending(): void
+    public function test_a_void_answered_without_a_code_keeps_its_money_reserved(): void
     {
-        Http::fake(['*' => Http::response(['StatCode' => '00'])]);
+        Http::fake(['*' => Http::response([])]);
 
         $payment = $this->paidTransaction();
-        $this->refundRow($payment, 1000, Transaction::STATUS_PENDING);
+        $payment->void();
 
-        try {
-            $payment->void();
-            $this->fail('The void was not refused.');
-        } catch (FiuuRequestFailed $e) {
-            $this->assertStringContainsString('refund', $e->getMessage());
-        }
-
-        Http::assertNothingSent();
-        $this->assertSame(1, $payment->refunds()->count());
+        $this->assertTrue($payment->refunds()->sole()->pending());
+        $this->assertSame(0, $payment->refresh()->refundable());
     }
 
     /**
@@ -309,7 +371,7 @@ class RefundTest extends TestCase
     protected function refundRow(Transaction $payment, int $amount, string $status): Transaction
     {
         return $payment->refunds()->create([
-            'user_id' => $payment->user_id, 'order_id' => 'rfd-'.$amount.'-'.$status, 'type' => Transaction::TYPE_REFUND,
+            'user_id' => $payment->user_id, 'order_id' => 'rfd-'.$payment->order_id, 'type' => Transaction::TYPE_REFUND,
             'status' => $status, 'amount' => $amount, 'currency' => $payment->currency,
         ]);
     }
@@ -346,12 +408,12 @@ class RefundTest extends TestCase
         return $result;
     }
 
-    protected function paidTransaction(): Transaction
+    protected function paidTransaction(string $orderId = 'ord-1'): Transaction
     {
         $user = $this->createUser();
 
         return $user->transactions()->create([
-            'order_id' => 'ord-1',
+            'order_id' => $orderId,
             'fiuu_id' => '77001',
             'type' => Transaction::TYPE_CHECKOUT,
             'status' => Transaction::STATUS_PAID,

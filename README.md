@@ -717,6 +717,8 @@ $transaction = $user->charge(5000, ['description' => 'One month of support']);
 
 The transaction is `pending` until Fiuu's callback confirms it.
 
+If Fiuu's reply is lost, `charge()` throws and the charge stays pending. Calling it again for the same amount throws `FiuuRequestFailed`, with that charge in `$e->transaction`, until it is settled. Pass an `order_id` of your own when you charge from a queued job: it can only be used once.
+
 ### Charge with a hosted payment page
 
 For a customer with no token, or for a channel other than card:
@@ -759,7 +761,7 @@ $transaction->void();           // release it instead
 
 A hold is captured once. If Fiuu's answer never arrives, call `capture()` again: it asks Fiuu whether the money was taken before it sends anything. `capture()` and `void()` throw `FiuuRequestFailed` once the money is no longer held.
 
-Capturing turns the row into an ordinary `checkout` payment, for the amount actually taken. `authorized()` tells the two apart, and `void()` also works on a payment you want to cancel outright — Fiuu allows that only on the day it was made, and it is a refund after that. A voided payment stays `paid`: the reversal is recorded in `$transaction->refunds`, already `paid`, for the amount not yet refunded. While a refund of it is pending, `void()` throws. If Fiuu's answer never arrives, the reversal stays pending with the money reserved until you call `void()` again. A voided hold becomes `failed`.
+Capturing turns the row into an ordinary `checkout` payment, for the amount actually taken. `authorized()` tells the two apart, and `void()` also works on a payment you want to cancel outright — Fiuu allows that only on the day it was made, and it is a refund after that. A voided payment stays `paid`: the reversal is recorded in `$transaction->refunds`, already `paid`, for the whole amount. Once any of it was refunded, or a refund is pending, `void()` throws: a reversal names no amount, so refund the rest instead. If Fiuu's answer never arrives, the reversal stays pending with the money reserved until you call `void()` again. A voided hold becomes `failed`.
 
 Tell Fiuu before you start using pre-authorization; they enable it per merchant.
 
@@ -1191,13 +1193,16 @@ FIUU_SANDBOX_CARD_API_URL=
 - Webhooks read the request body only, and refuse a payload whose `status` is not
   `00`, `11` or `22` or whose `domain` is not your merchant ID. A notification
   for an unknown order is no longer acknowledged, so Fiuu sends it again.
-- `void()` throws `FiuuRequestFailed` while a refund of the payment is pending.
+- `void()` throws `FiuuRequestFailed` once any of the payment was refunded, while a
+  refund of it is pending, and when it was voided already.
+- `charge()` throws `FiuuRequestFailed` while an earlier one for the same customer
+  and amount has had no answer, unless you pass an `order_id`.
 - A payment whose amount or currency is not what the order asked for delivers
   nothing and fires `PaymentMismatched`. See
   [Money that does not match](#money-that-does-not-match).
 - A second successful payment on a paid order fires `DuplicatePaymentReported`.
 - `refund()` throws `FiuuRequestFailed` for more than is left of the payment. If
-  the request itself fails, the refund stays pending with its money reserved, and
+  the request itself fails, or the answer is unclear, the refund stays pending with its money reserved, and
   calling `refund()` again with the same amount sends that same refund.
   `cashier:renew` frees the money if Fiuu never received it.
 - `cashier:check` fails while a 1.x `config/cashier.php` is still there, while the
