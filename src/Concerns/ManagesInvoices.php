@@ -18,7 +18,7 @@ trait ManagesInvoices
     {
         return $this->transactions()
             ->paid()
-            ->where('type', '!=', Transaction::TYPE_REFUND)
+            ->whereNotIn('type', [Transaction::TYPE_REFUND, Transaction::TYPE_AUTHORIZATION])
             ->get()
             ->map(fn (Transaction $transaction) => new Invoice($transaction));
     }
@@ -30,7 +30,7 @@ trait ManagesInvoices
     {
         $transaction = $this->transactions()
             ->paid()
-            ->where('type', '!=', Transaction::TYPE_REFUND)
+            ->whereNotIn('type', [Transaction::TYPE_REFUND, Transaction::TYPE_AUTHORIZATION])
             ->where('order_id', $orderId)
             ->first();
 

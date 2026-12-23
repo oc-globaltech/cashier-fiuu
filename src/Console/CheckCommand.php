@@ -16,7 +16,8 @@ use Throwable;
 class CheckCommand extends Command
 {
     protected $signature = 'cashier:check
-                            {--offline : Skip the call that checks the credentials against Fiuu}';
+                            {--offline : Skip the call that checks the credentials against Fiuu}
+                            {--without-renewals : This application sells no subscriptions, so nothing has to be scheduled}';
 
     protected $description = 'Verify the Fiuu credentials, routes and schedule of this application';
 
@@ -30,7 +31,10 @@ class CheckCommand extends Command
         $this->credentials($fiuu);
         $this->hosts($fiuu);
         $this->routes();
-        $this->schedule();
+
+        if (! $this->option('without-renewals')) {
+            $this->schedule();
+        }
 
         $this->newLine();
         $this->table(['', 'Check', 'Detail'], $this->rows);
@@ -53,6 +57,12 @@ class CheckCommand extends Command
             config("cashier-fiuu.{$key}")
                 ? $this->ok("cashier-fiuu.{$key}", 'set')
                 : $this->bad("cashier-fiuu.{$key}", 'empty; set the matching FIUU_ variable in .env');
+        }
+
+        // laravel/cashier's own config has no such key, so this is a 1.x file,
+        // and whatever was changed in it silently went back to the default.
+        if (config()->has('cashier.merchant_id')) {
+            $this->bad('config/cashier.php', 'holds Fiuu settings that are no longer read; rename it to config/cashier-fiuu.php');
         }
 
         $verify = (string) config('cashier-fiuu.verify_key');

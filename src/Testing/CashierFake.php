@@ -227,6 +227,33 @@ class CashierFake
             ];
         }
 
+        // A void shares the refund API's path but answers like a capture.
+        if (str_ends_with($url, '/refundAPI/refund.php')) {
+            return [
+                'StatCode' => '00',
+                'TranID' => (string) ($data['txnID'] ?? ''),
+                'refundID' => (string) random_int(100000, 999999),
+            ];
+        }
+
+        // Asking what became of a payment: it was paid, in full.
+        if (str_contains($url, '/q_by_tid.php') || str_contains($url, '/q_by_oid.php')) {
+            $byOrderId = isset($data['oID']);
+            $amount = (string) ($data['amount'] ?? '');
+            $merchantId = $this->fiuu->merchantId();
+            $reference = (string) ($byOrderId ? $data['oID'] : ($data['txID'] ?? ''));
+
+            return [
+                'StatCode' => '00',
+                'Amount' => $amount,
+                'Domain' => $merchantId,
+                ...($byOrderId
+                    ? ['OrderID' => $reference, 'TranID' => (string) random_int(100000, 999999)]
+                    : ['TranID' => $reference]),
+                'VrfKey' => md5($amount.$this->fiuu->secretKey().$merchantId.$reference.'00'),
+            ];
+        }
+
         // Refund APIs have their own shapes; return a signed acceptance.
         if (str_contains($url, '/RMS/API/refundAPI/')) {
             $refundType = (string) ($data['RefundType'] ?? 'P');
@@ -261,8 +288,6 @@ class CashierFake
             || str_contains($url, '/RMS/API/gate-query/')
             || str_contains($url, '/RMS/API/chkstat/')
             || str_contains($url, '/RMS/query/')
-            || str_contains($url, '/RMS/q_by_tid.php')
-            || str_contains($url, '/RMS/q_by_oid.php')
             || str_contains($url, '/RMS/API/Recurring/get_plans.php')
             || str_contains($url, '/RMS/API/staticqr/')
         ) {

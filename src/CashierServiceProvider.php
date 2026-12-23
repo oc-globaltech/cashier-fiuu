@@ -43,7 +43,10 @@ class CashierServiceProvider extends ServiceProvider
 
     protected function registerMiddleware(): void
     {
-        Route::aliasMiddleware('subscribed', Subscribed::class);
+        // The application's own middleware of that name wins.
+        if (! isset(Route::getMiddleware()['subscribed'])) {
+            Route::aliasMiddleware('subscribed', Subscribed::class);
+        }
     }
 
     protected function registerMigrations(): void

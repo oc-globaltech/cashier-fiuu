@@ -98,7 +98,8 @@ Fiuu may still send a card token, so override
 `updateDefaultPaymentMethodFromExtraP()` on your billable model to store it
 elsewhere, or return `null` to drop it. Without a subscriptions table, do not
 schedule `cashier:renew`: call `reconcile()` on pending payments and
-`refundStatus()` on pending refunds yourself.
+`refundStatus()` on pending refunds yourself, and check your setup with
+`php artisan cashier:check --without-renewals`.
 
 Publish the configuration file to `config/cashier-fiuu.php`:
 
@@ -114,7 +115,8 @@ php artisan cashier:check
 
 It reports your credentials, hosts, webhook routes and renewal schedule as
 pass, warn or fail rows, calls Fiuu to prove the merchant ID, verify key and
-secret key are accepted, and exits non-zero if anything would stop a payment. Pass `--offline` to skip
+secret key are accepted, and exits non-zero if anything in it failed. A refused
+secret key only warns, but fix it: no payment is confirmed without it. Pass `--offline` to skip
 the calls to Fiuu. A merchant ID Fiuu calls invalid usually means `FIUU_SANDBOX`
 points at the wrong portal; the check says which way to flip it.
 
@@ -199,7 +201,13 @@ Cashier::useSubscriptionModel(Subscription::class);   // extended the same way
 
 Your customer model's own key decides the type of the customer column. If you
 name a subclass anything else, set its `$table`. Tables that already exist are
-not converted.
+not converted. A string key has to be a UUID or ULID from Laravel's own traits.
+
+If your customer table is created by a migration dated after `2024_01_01`, rename
+the published `create_customer_columns` file so that it runs later.
+
+`laravel/cashier` also creates a `subscriptions` table. To run both, give your
+subscription model another `$table` and use that name in the published migration.
 
 ### Webhooks
 
@@ -215,6 +223,10 @@ Cashier registers three routes for you:
 Register the `notify` and `callback` URLs in your Fiuu merchant portal. Cashier verifies every notification's `skey` and refuses anything that does not match, and it acknowledges each webhook with `CBTOKEN:MPSTATOK` so Fiuu stops retrying.
 
 These routes are registered without the `web` middleware group, so they are not subject to CSRF verification.
+
+To define the routes yourself, call `Cashier::ignoreRoutes()` in a service
+provider's `register()` method and name yours `cashier.notify`,
+`cashier.callback` and `cashier.return`: checkout sends Fiuu those URLs.
 
 #### Handling notifications yourself
 
@@ -386,7 +398,7 @@ $payment->isSuccessful();          // bool
 $payment->isPending();             // bool
 $payment->requiresConfirmation();  // bool — true when 3-D Secure may be needed
 
-$payment->authenticate(['return_url' => route('fiuu.return')]);
+$payment->authenticate(['return_url' => route('cashier.return')]);
 $payment->verifyCard('12', '2030');
 ```
 
@@ -691,10 +703,10 @@ $transaction->refunded_amount;   // the total that has not been rejected
 
 A refund starts `pending` and is settled by `cashier:renew`, which asks Fiuu for its status. A rejected refund returns its amount to `refundable()`. Fiuu accepts refunds within 180 days of the transaction and takes 7-14 days to process them. A same-day void uses a different API, exposed as `Fiuu::reverse()`.
 
-Refund rows share the `transactions` table, so exclude them when you total revenue:
+Refunds and money only held on a card share the `transactions` table, so exclude them when you total revenue:
 
 ```php
-$user->transactions()->paid()->where('type', '!=', Transaction::TYPE_REFUND)->sum('amount');
+$user->transactions()->paid()->whereNotIn('type', [Transaction::TYPE_REFUND, Transaction::TYPE_AUTHORIZATION])->sum('amount');
 ```
 
 ## Transactions
@@ -1036,6 +1048,10 @@ FIUU_SANDBOX_CARD_API_URL=
 - `refund()` throws `FiuuRequestFailed` for more than is left of the payment. If
   the request itself fails, the refund stays pending with its money reserved, and
   calling `refund()` again with the same amount sends that same refund.
+- `cashier:check` fails while a 1.x `config/cashier.php` is still there, and
+  takes `--without-renewals`.
+- `invoices()` no longer lists money that is only held.
+- The `subscribed` middleware no longer replaces one of your own with that name.
 - A captured hold becomes a `checkout` transaction, not a `charge`.
 - `settle()` throws for any status but `paid`, `failed` and `pending`.
 - No migration runs unless you publish it. If you never published them, do so
