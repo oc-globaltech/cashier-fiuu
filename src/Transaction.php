@@ -45,6 +45,9 @@ class Transaction extends Model
     /** The error description of a hold, or an uncleared payment, that was voided. */
     const VOIDED = 'Voided.';
 
+    /** What the package writes into payload for itself. Never taken from a sender. */
+    const MARKERS = ['swap_from', 'revive', 'reversal', 'claimed', 'uncounted', 'capturing'];
+
     protected $guarded = [];
 
     /** Rows from 1.x hold a card token in here. */
@@ -139,6 +142,8 @@ class Transaction extends Model
      */
     public function markAsPaid(array $payload = []): static
     {
+        $payload = $this->storable($payload);
+
         $this->forceFill([
             'status' => static::STATUS_PAID,
             'fiuu_id' => $payload['tranID'] ?? $this->fiuu_id,
@@ -160,6 +165,8 @@ class Transaction extends Model
      */
     public function markAsFailed(array $payload = [], ?string $reason = null): static
     {
+        $payload = $this->storable($payload);
+
         $this->forceFill([
             'status' => static::STATUS_FAILED,
             'fiuu_id' => $payload['tranID'] ?? $this->fiuu_id,
@@ -167,12 +174,41 @@ class Transaction extends Model
             'error_code' => $payload['error_code'] ?? $this->error_code,
             'error_description' => $reason ?: ($payload['error_desc'] ?? $this->error_description),
             // Merged, so the swap_from marker charge() stored survives until
-            // recordFailedPayment() reads it. An incoming one is never trusted:
-            // webhook fields outside the signature are the sender's to choose.
-            'payload' => array_merge($this->payload ?? [], Arr::except($payload, ['swap_from', 'revive', 'reversal', 'claimed', 'uncounted'])),
+            // recordFailedPayment() reads it.
+            'payload' => array_merge($this->payload ?? [], $payload),
         ])->save();
 
         return $this;
+    }
+
+    /**
+     * What of a payload may be kept. Fields outside Fiuu's signature are the
+     * sender's to choose, so none may pass for one of the package's own.
+     *
+     * A NUL goes too: Postgres stores one in json, and then refuses every query
+     * that looks inside.
+     *
+     * @param  array<string, mixed>  $payload
+     * @return array<string, mixed>
+     */
+    protected function storable(array $payload): array
+    {
+        $clean = function (array $values) use (&$clean): array {
+            $kept = [];
+
+            foreach ($values as $key => $value) {
+                $kept[is_string($key) ? str_replace("\0", '', $key) : $key] = match (true) {
+                    is_array($value) => $clean($value),
+                    is_string($value) => str_replace("\0", '', $value),
+                    default => $value,
+                };
+            }
+
+            return $kept;
+        };
+
+        // Cleaned first, or a NUL inside a marker's name would hide it.
+        return Arr::except($clean($payload), static::MARKERS);
     }
 
     /**
@@ -705,6 +741,9 @@ class Transaction extends Model
      * A payment stays paid, with the reversal recorded beside its refunds. A
      * hold, or a payment that never cleared, took no money and becomes failed.
      *
+     * Refused once any of the payment was given back, as a reversal names no
+     * amount: Fiuu could return all of it on top of that. Refund the rest.
+     *
      * @return array<string, mixed>
      */
     public function void(): array
@@ -736,9 +775,10 @@ class Transaction extends Model
         // 22 is a duplicate request: Fiuu took the one whose answer was lost.
         if ($code === '00' || ($retried && $code === '22')) {
             $this->recordVoid($result, $reversal);
-        } elseif ($reversal && (! $retried || in_array($code, ['14', '15', '17'], true))) {
-            // On a retry most refusals could mean the first try went through.
-            // Too late, settlement day and no such payment cannot.
+        } elseif ($reversal && $code !== null && (! $retried || in_array($code, ['14', '15', '17'], true))) {
+            // No code is no answer. On a retry most refusals could mean the
+            // first try went through. Too late, settlement day and no such
+            // payment cannot.
             $reversal->delete();
             $this->syncRefundedAmount();
         }
@@ -762,18 +802,18 @@ class Transaction extends Model
             $this->setRawAttributes($fresh->getAttributes(), true);
             $this->syncRefundedAmount();
 
-            $pending = $this->refunds()->where('status', static::STATUS_PENDING)->get();
+            $reversal = $this->refunds()->where('status', static::STATUS_PENDING)->get()
+                ->first(fn (self $refund) => $refund->isReversal());
 
-            if ($reversal = $pending->first(fn (self $refund) => $refund->isReversal())) {
+            if ($reversal) {
                 return $reversal;
             }
 
-            // Until Fiuu settles it, nobody knows how much is left to reverse.
-            if ($pending->isNotEmpty()) {
-                throw new FiuuRequestFailed('Cannot void a transaction while a refund of it is pending.');
+            if ($this->refunded_amount > 0) {
+                throw new FiuuRequestFailed('Cannot void a transaction that has a refund or was voided already.');
             }
 
-            if (! $this->paid() || $this->authorized() || ! $this->refundable()) {
+            if (! $this->paid() || $this->authorized()) {
                 return null;
             }
 
@@ -872,20 +912,23 @@ class Transaction extends Model
             (string) $refund->order_id
         );
 
-        // Only '00' and '22' mean Fiuu took the refund; an error response
-        // carries no Status at all, so this has to be a positive check. The
-        // signature is checked too, because accepting this reserves money.
+        // Only '00' and '22' mean Fiuu took the refund, and only when signed.
         $accepted = in_array($result['Status'] ?? null, ['00', '22'], true) && $fiuu->verifyRefund($result);
 
-        // Sent before without an answer, so Fiuu may be paying the first one
-        // whatever it says about this one: refundStatus() has to find out.
-        // PR016 says as much, that it has this reference already.
-        if (! $accepted && (! $refund->wasRecentlyCreated || ($result['error_code'] ?? null) === 'PR016')) {
-            $refund->forceFill(['error_description' => $result['error_desc'] ?? 'Fiuu refused the refund.'])->save();
-        } elseif (! $accepted) {
+        // An error code or '11' is a refusal, except PR016: Fiuu has this
+        // reference already. Nor is it one when an earlier request went
+        // unanswered, as Fiuu may be paying that.
+        $refused = $refund->wasRecentlyCreated
+            && ($result['error_code'] ?? null) !== 'PR016'
+            && (! empty($result['error_code']) || ($result['Status'] ?? null) === '11');
+
+        if ($accepted) {
+            $refund->forceFill(['fiuu_id' => $result['RefundID'] ?? null, 'payload' => $result])->save();
+        } elseif ($refused) {
             $refund->markAsFailed($result, $result['error_desc'] ?? 'Fiuu refused the refund.');
         } else {
-            $refund->forceFill(['fiuu_id' => $result['RefundID'] ?? null, 'payload' => $result])->save();
+            // Still reserved: refundStatus() has to find out.
+            $refund->forceFill(['error_description' => $result['error_desc'] ?? 'Fiuu gave no clear answer.'])->save();
         }
 
         return $this->syncRefundedAmount();

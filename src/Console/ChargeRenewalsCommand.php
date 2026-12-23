@@ -28,7 +28,16 @@ class ChargeRenewalsCommand extends Command
 
     public function handle(): int
     {
-        $this->reconcilePending();
+        $reconciled = true;
+
+        // Whatever is wrong with one row, everyone else's renewal is still due.
+        try {
+            $this->reconcilePending();
+        } catch (Throwable $e) {
+            report($e);
+            $this->error("Reconciling pending payments failed: {$e->getMessage()}");
+            $reconciled = false;
+        }
 
         $charged = $this->chargeDue();
 
@@ -42,7 +51,7 @@ class ChargeRenewalsCommand extends Command
             return self::FAILURE;
         }
 
-        return self::SUCCESS;
+        return $reconciled ? self::SUCCESS : self::FAILURE;
     }
 
     /**

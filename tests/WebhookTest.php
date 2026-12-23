@@ -347,6 +347,56 @@ class WebhookTest extends TestCase
         Event::assertDispatchedTimes(WebhookReceived::class, 1);
     }
 
+    /**
+     * The customer holds a signed copy of the result and can add fields to it.
+     */
+    public function test_a_notification_cannot_choose_how_much_of_a_hold_is_captured(): void
+    {
+        $hold = $this->createUser()->authorize(5000)->transaction();
+
+        $this->fiuuPosts('cashier.notify', $this->payload($hold) + ['capturing' => '100'], ['StatName' => 'authorized'])->assertOk();
+
+        Http::fake(['*' => Http::response(['StatCode' => '00'])]);
+        $hold->refresh()->capture();
+
+        Http::assertSentCount(1);
+        Http::assertSent(fn ($request) => $request['amount'] === '50.00');
+        $this->assertSame(5000, $hold->refresh()->amount);
+    }
+
+    public function test_a_notification_cannot_set_what_the_package_records_for_itself(): void
+    {
+        foreach (['00', '11'] as $status) {
+            $transaction = $this->createUser()->checkout(5000)->transaction();
+            $markers = array_fill_keys(Transaction::MARKERS, '1');
+
+            $this->fiuuPosts('cashier.notify', $this->payload($transaction, ['status' => $status]) + $markers)->assertOk();
+
+            $this->assertSame([], array_intersect_key($transaction->refresh()->payload, $markers));
+            $this->assertSame('creditAN', $transaction->payload['channel']);
+        }
+    }
+
+    /**
+     * Postgres stores a NUL in a json column, then fails every query that looks
+     * inside it, which kept cashier:renew from charging anybody.
+     */
+    public function test_a_nul_byte_in_a_notification_does_not_stop_the_renewals(): void
+    {
+        foreach (['00', '11'] as $status) {
+            $transaction = $this->createUser()->checkout(5000)->transaction();
+
+            $this->fiuuPosts('cashier.notify', $this->payload($transaction, ['status' => $status])
+                + ['x' => "a\0b", 'y' => ["k\0" => ["c\0"]]])->assertOk();
+
+            $this->assertSame('ab', $transaction->refresh()->payload['x']);
+            $this->assertSame(['k' => ['c']], $transaction->payload['y']);
+        }
+
+        $this->travel(3)->hours();
+        $this->artisan('cashier:renew')->assertSuccessful();
+    }
+
     public function test_a_hold_that_was_asked_for_is_recorded(): void
     {
         $hold = $this->createUser()->authorize(5000)->transaction();

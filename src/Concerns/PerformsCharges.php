@@ -5,6 +5,7 @@ namespace OcGlobalTech\CashierFiuu\Concerns;
 use Illuminate\Support\Arr;
 use OcGlobalTech\CashierFiuu\Cashier;
 use OcGlobalTech\CashierFiuu\Checkout;
+use OcGlobalTech\CashierFiuu\Exceptions\FiuuRequestFailed;
 use OcGlobalTech\CashierFiuu\Exceptions\InvalidPaymentMethod;
 use OcGlobalTech\CashierFiuu\Fiuu;
 use OcGlobalTech\CashierFiuu\Subscription;
@@ -21,6 +22,7 @@ trait PerformsCharges
      * @param  array<string, mixed>  $options
      *
      * @throws InvalidPaymentMethod
+     * @throws FiuuRequestFailed when Fiuu gave no answer, now or to an earlier charge like this one
      */
     public function charge(int $amount, array $options = []): Transaction
     {
@@ -35,13 +37,26 @@ trait PerformsCharges
         $fiuu = app(Fiuu::class);
         $fiuu->ensureCanCharge();
 
-        $transaction = $this->transactions()->create([
-            'order_id' => $options['order_id'] ?? Cashier::orderId($this, 'chg'),
-            'type' => Transaction::TYPE_CHARGE,
-            'status' => Transaction::STATUS_PENDING,
-            'amount' => $amount,
-            'currency' => $currency,
-        ]);
+        $transaction = $this->getConnection()->transaction(function () use ($amount, $currency, $options): Transaction {
+            // Two attempts at once must not both find nothing unanswered.
+            $this->newQueryWithoutScopes()->whereKey($this->getKey())->lockForUpdate()->first();
+
+            // An order ID of the caller's own is unique, so it cannot repeat.
+            if (! isset($options['order_id']) && $unanswered = $this->unansweredCharge($amount, $currency)) {
+                throw FiuuRequestFailed::unanswered($unanswered);
+            }
+
+            /** @var Transaction $transaction */
+            $transaction = $this->transactions()->create([
+                'order_id' => $options['order_id'] ?? Cashier::orderId($this, 'chg'),
+                'type' => Transaction::TYPE_CHARGE,
+                'status' => Transaction::STATUS_PENDING,
+                'amount' => $amount,
+                'currency' => $currency,
+            ]);
+
+            return $transaction;
+        });
 
         $results = $fiuu->recurring([[
             'token' => $this->fiuu_token,
@@ -57,7 +72,12 @@ trait PerformsCharges
 
         $result = $results[0] ?? [];
 
-        if (($result['status'] ?? 'failed') !== 'accepted') {
+        // Neither yes nor no, so Fiuu may have taken it.
+        if (! isset($result['status'])) {
+            throw FiuuRequestFailed::unanswered($transaction);
+        }
+
+        if ($result['status'] !== 'accepted') {
             $transaction->markAsFailed($result, $result['reason'] ?? 'Fiuu did not accept the charge.');
 
             event(new \OcGlobalTech\CashierFiuu\Events\PaymentFailed($transaction));
@@ -71,6 +91,25 @@ trait PerformsCharges
         ])->save();
 
         return $transaction;
+    }
+
+    /**
+     * A charge like this one that Fiuu never answered, and may have taken.
+     */
+    protected function unansweredCharge(int $amount, string $currency): ?Transaction
+    {
+        /** @var Transaction|null $unanswered */
+        $unanswered = $this->transactions()
+            ->where('status', Transaction::STATUS_PENDING)
+            ->where('type', Transaction::TYPE_CHARGE)
+            ->where('amount', $amount)
+            ->where('currency', $currency)
+            // Any answer leaves at least one of these.
+            ->whereNull('fiuu_id')
+            ->whereNull('payload')
+            ->first();
+
+        return $unanswered;
     }
 
     /**

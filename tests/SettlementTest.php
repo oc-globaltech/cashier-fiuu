@@ -815,6 +815,84 @@ class SettlementTest extends TestCase
         $this->artisan('cashier:renew')->assertSuccessful();
     }
 
+    /**
+     * A queued job runs again when it throws, under a new order ID.
+     */
+    public function test_a_one_off_charge_whose_reply_was_lost_is_not_sent_again(): void
+    {
+        $lost = [
+            'timed out' => fn () => throw new \Illuminate\Http\Client\ConnectionException('timed out'),
+            'gateway error' => fn () => Http::response('', 504),
+            'not an answer' => fn () => Http::response(['error' => 'System is busy']),
+        ];
+        $reply = null;
+        $sent = 0;
+
+        Http::fake(['*' => function () use (&$reply, &$sent) {
+            $sent++;
+
+            return $reply();
+        }]);
+
+        foreach ($lost as $case => $reply) {
+            $user = $this->createUser(['fiuu_token' => 'tok_123']);
+            $sent = 0;
+
+            try {
+                $user->charge(5000);
+                $this->fail("The lost reply went unnoticed: {$case}.");
+            } catch (\Throwable $e) {
+                $this->assertNotInstanceOf(\PHPUnit\Framework\AssertionFailedError::class, $e, $case);
+            }
+
+            $pending = $user->transactions()->sole();
+            $this->assertTrue($pending->pending(), $case);
+
+            try {
+                $user->charge(5000);
+                $this->fail("The charge was sent twice: {$case}.");
+            } catch (FiuuRequestFailed $e) {
+                $this->assertTrue($pending->is($e->transaction), $case);
+            }
+
+            $this->assertSame(1, $sent, $case);
+
+            // Another customer, another amount and an order ID of the
+            // application's own are not a retry. Neither is a settled charge.
+            $reply = fn () => Http::response([['status' => 'accepted', 'tranID' => 77002]]);
+            $this->createUser(['fiuu_token' => 'tok_9'])->charge(5000);
+            $user->charge(6000);
+            $user->charge(5000, ['order_id' => 'own-'.$sent.$user->id]);
+            $pending->settle(Transaction::STATUS_FAILED);
+            $user->charge(5000);
+            // Accepted and awaiting its result: Fiuu answered that one.
+            $user->charge(5000);
+
+            $this->assertSame(6, $sent, $case);
+        }
+    }
+
+    /**
+     * A row stored by an earlier version can still hold one.
+     */
+    public function test_a_failed_reconciliation_does_not_stop_the_renewals(): void
+    {
+        if (! getenv('CASHIER_TEST_PGSQL_URL')) {
+            $this->markTestSkipped('Only Postgres refuses to read a NUL in json.');
+        }
+
+        $subscription = $this->paidSubscription();
+        $broken = $this->createUser()->checkout(5000)->transaction();
+        \Illuminate\Support\Facades\DB::table('transactions')->where('id', $broken->id)->update([
+            'status' => Transaction::STATUS_FAILED, 'payload' => '{"x":"a\u0000b"}', 'created_at' => now()->subDay(),
+        ]);
+        Http::fake(['*' => Http::response([['status' => 'accepted', 'tranID' => 77001]])]);
+
+        $this->artisan('cashier:renew')->assertFailed();
+
+        $this->assertTrue($subscription->hasPendingPayment());
+    }
+
     public function test_a_charge_that_cannot_be_sent_is_not_recorded(): void
     {
         config()->set('cashier-fiuu.sandbox', true);
