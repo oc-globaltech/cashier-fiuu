@@ -66,7 +66,7 @@ class MoneyTest extends TestCase
     {
         Event::fake([PaymentMismatched::class, PaymentSucceeded::class, PaymentPaidLate::class]);
 
-        foreach ([['amount' => '1.01'], ['currency' => 'IDR'], ['amount' => 'free']] as $i => $wrong) {
+        foreach ([['amount' => '1.01'], ['currency' => 'IDR']] as $i => $wrong) {
             $user = $this->createUser(['email' => "{$i}@example.com"]);
             $payment = $user->newSubscription('default', 'pro')->price(2900)->monthly()->checkout()->transaction();
 
@@ -130,6 +130,10 @@ class MoneyTest extends TestCase
 
             $this->assertTrue($payment->refresh()->paid());
         }
+
+        $payment = $this->createUser(['email' => 'rm@example.com'])->checkout(5000, ['currency' => 'RM'])->transaction();
+        $this->notify($payment)->assertOk();
+        $this->assertTrue($payment->refresh()->paid());
     }
 
     public function test_a_requery_must_be_about_this_order_and_this_amount(): void
@@ -262,11 +266,121 @@ class MoneyTest extends TestCase
         Event::assertNotDispatched(PaymentPaidLate::class);
     }
 
+    public function test_a_new_payment_on_a_voided_hold_is_announced(): void
+    {
+        Event::fake([PaymentPaidLate::class]);
+        Http::fake(['*' => Http::response(['StatCode' => '00', 'TranID' => '77001'])]);
+
+        $hold = $this->createUser()->authorize(5000)->transaction();
+        $this->notify($hold)->assertOk();
+        $hold->refresh()->void();
+
+        $this->notify($hold, ['tranID' => '77002'])->assertOk();
+
+        $this->assertSame('77002', $hold->refresh()->fiuu_id);
+        Event::assertDispatchedTimes(PaymentPaidLate::class, 1);
+    }
+
+    /**
+     * Two refunds of one amount are two refunds, once Fiuu is known to have the
+     * first.
+     */
+    public function test_a_refund_found_by_its_status_is_not_reused_for_the_next(): void
+    {
+        $payment = $this->paid();
+        $reply = fn () => Http::response('', 504);
+        Http::fake(['*' => function (Request $request) use (&$reply) {
+            return $reply($request);
+        }]);
+
+        try {
+            $payment->refund(1000);
+        } catch (FiuuRequestFailed) {
+        }
+
+        $reply = fn () => Http::response(['Status' => 'pending', 'RefundID' => '9000']);
+        $payment->refunds()->sole()->refundStatus();
+
+        $reply = fn (Request $request) => Http::response($this->accepted($request));
+        $payment->refund(1000);
+
+        $this->assertSame(['9000', '9001'], $payment->refunds()->orderBy('fiuu_id')->pluck('fiuu_id')->all());
+        $this->assertSame(2000, $payment->refresh()->refunded_amount);
+    }
+
+    public function test_a_refund_fiuu_never_received_frees_its_money(): void
+    {
+        $payment = $this->paid();
+        $reply = Http::response('', 504);
+        Http::fake(['*' => function () use (&$reply) {
+            return $reply;
+        }]);
+
+        try {
+            $payment->refund(1000);
+        } catch (FiuuRequestFailed) {
+        }
+
+        $reply = Http::response(['error_code' => 'INQ006', 'error_desc' => 'Unable to find refund transaction.']);
+
+        // Too soon to tell: Fiuu may still be taking it in.
+        $payment->refunds()->sole()->refundStatus();
+        $this->assertSame(4000, $payment->refresh()->refundable());
+
+        $this->travel(3)->hours();
+        $this->artisan('cashier:renew')->assertSuccessful();
+
+        $this->assertTrue($payment->refunds()->sole()->failed());
+        $this->assertSame(5000, $payment->refresh()->refundable());
+    }
+
+    public function test_only_money_that_is_held_can_be_captured(): void
+    {
+        Http::fake(['*' => Http::response(['StatCode' => '00', 'TranID' => '77001'])]);
+
+        $hold = $this->createUser()->authorize(5000)->transaction();
+        $payment = $this->createUser(['email' => 'b@example.com'])->checkout(5000)->transaction();
+        $this->notify($hold)->assertOk();
+        $this->notify($payment)->assertOk();
+
+        foreach ([[$payment, 5000], [$hold, 5001], [$hold, 0]] as [$transaction, $amount]) {
+            try {
+                $transaction->refresh()->capture($amount);
+                $this->fail('Captured what was not held.');
+            } catch (FiuuRequestFailed) {
+            }
+        }
+
+        Http::assertNothingSent();
+        $hold->capture();
+
+        // And only once.
+        $this->expectException(FiuuRequestFailed::class);
+        $hold->capture();
+    }
+
+    public function test_a_signed_notice_cannot_be_respelt_or_sent_as_lists(): void
+    {
+        $payment = $this->createUser()->checkout(5000)->transaction();
+
+        // Joined without a separator, "50.00" + "MYR" is also "50.0" + "0MYR".
+        $this->notify($payment, ['amount' => '50.0', 'currency' => '0MYR'])->assertForbidden();
+
+        foreach (['tranID', 'amount', 'currency', 'paydate', 'appcode'] as $field) {
+            $this->post(route('cashier.notify'), [
+                'orderid' => $payment->order_id, 'status' => '00', 'domain' => 'ACME', 'skey' => 'x',
+                'tranID' => '1', $field => ['1'],
+            ])->assertForbidden();
+        }
+
+        $this->assertTrue($payment->refresh()->pending());
+    }
+
     public function test_a_sender_cannot_mark_their_payment_voided(): void
     {
         $payment = $this->createUser()->checkout(5000)->transaction();
 
-        $this->notify($payment, ['status' => '11', 'voided' => '1'])->assertOk();
+        $this->notify($payment, ['status' => '11', 'error_desc' => Transaction::VOIDED])->assertOk();
         $this->notify($payment, ['tranID' => '77002'])->assertOk();
 
         $this->assertTrue($payment->refresh()->paid());

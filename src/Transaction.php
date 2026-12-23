@@ -42,6 +42,9 @@ class Transaction extends Model
 
     const STATUS_FAILED = 'failed';
 
+    /** The error description of a hold, or an uncleared payment, that was voided. */
+    const VOIDED = 'Voided.';
+
     protected $guarded = [];
 
     protected $casts = [
@@ -161,9 +164,9 @@ class Transaction extends Model
             'error_code' => $payload['error_code'] ?? $this->error_code,
             'error_description' => $reason ?: ($payload['error_desc'] ?? $this->error_description),
             // Merged, so the swap_from marker charge() stored survives until
-            // recordFailedPayment() reads it. Incoming markers are never trusted:
+            // recordFailedPayment() reads it. An incoming one is never trusted:
             // webhook fields outside the signature are the sender's to choose.
-            'payload' => array_merge($this->payload ?? [], Arr::except($payload, ['swap_from', 'voided'])),
+            'payload' => array_merge($this->payload ?? [], Arr::except($payload, 'swap_from')),
         ])->save();
 
         return $this;
@@ -208,7 +211,9 @@ class Transaction extends Model
             $this->unsetRelations();
 
             // Fiuu released the money, so an old notice must not bring it back.
-            if ($this->payload['voided'] ?? false) {
+            // A new payment on the same order has an ID of its own.
+            if ($this->failed() && $this->error_description === static::VOIDED
+                && (string) ($payload['tranID'] ?? $this->fiuu_id) === (string) $this->fiuu_id) {
                 return false;
             }
 
@@ -269,13 +274,13 @@ class Transaction extends Model
     protected function mismatch(array $payload): ?string
     {
         $amount = str_replace(',', '', (string) ($payload['amount'] ?? ''));
-        $currency = strtoupper((string) ($payload['currency'] ?? ''));
 
         // Fiuu allows a two letter code, which for ringgit is the old one.
-        $currency = $currency === 'RM' ? 'MYR' : $currency;
+        $code = fn (?string $currency) => strtoupper((string) $currency) === 'RM' ? 'MYR' : strtoupper((string) $currency);
+        $currency = $code($payload['currency'] ?? null);
 
         $same = ($amount === '' || (is_numeric($amount) && (int) round((float) $amount * 100) === $this->amount))
-            && ($currency === '' || $currency === strtoupper((string) $this->currency));
+            && ($currency === '' || $currency === $code($this->currency));
 
         return $same ? null : trim("Fiuu took {$currency} {$amount} for an order of {$this->currency} ")
             .' '.app(Fiuu::class)->formatAmount($this->amount).'.';
@@ -392,7 +397,15 @@ class Transaction extends Model
             throw new FiuuRequestFailed('Cannot capture a transaction that Fiuu never assigned an ID.');
         }
 
+        if (! $this->authorized() || ! $this->paid()) {
+            throw new FiuuRequestFailed('Only money held on a card can be captured.');
+        }
+
         $amount ??= $this->amount;
+
+        if ($amount < 1 || $amount > $this->amount) {
+            throw new FiuuRequestFailed('Cannot capture more than was held.');
+        }
 
         $fiuu = app(Fiuu::class);
 
@@ -428,55 +441,101 @@ class Transaction extends Model
             throw new FiuuRequestFailed('Cannot void a transaction that Fiuu never assigned an ID.');
         }
 
-        // Until Fiuu settles it, nobody knows how much is left to reverse.
-        if ($this->refunds()->where('status', static::STATUS_PENDING)->exists()) {
-            throw new FiuuRequestFailed('Cannot void a transaction while a refund of it is pending.');
-        }
+        $reversal = $this->reserveReversal();
 
         $result = app(Fiuu::class)->reverse((string) $this->fiuu_id);
 
-        if (($result['StatCode'] ?? null) === '00') {
-            $this->recordVoid($result);
+        $code = $result['StatCode'] ?? null;
+        $retried = $reversal && ! $reversal->wasRecentlyCreated;
+
+        // 22 is a duplicate request: Fiuu took the one whose answer was lost.
+        if ($code === '00' || ($retried && $code === '22')) {
+            $this->recordVoid($result, $reversal);
+        } elseif ($reversal && ! $retried) {
+            $reversal->delete();
+            $this->syncRefundedAmount();
         }
 
         return $result;
     }
 
     /**
+     * Take what a void gives back out of the balance, before Fiuu is asked.
+     *
+     * Should its answer never arrive, the reversal stays pending with the money
+     * reserved, and calling void() again asks about the same one.
+     *
+     * @return self|null null when there is no payment to give back
+     */
+    protected function reserveReversal(): ?self
+    {
+        return $this->getConnection()->transaction(function () {
+            $fresh = $this->newQuery()->lockForUpdate()->findOrFail($this->getKey());
+
+            $this->setRawAttributes($fresh->getAttributes(), true);
+            $this->syncRefundedAmount();
+
+            $pending = $this->refunds()->where('status', static::STATUS_PENDING)->get();
+
+            if ($reversal = $pending->first(fn (self $refund) => $refund->isReversal())) {
+                return $reversal;
+            }
+
+            // Until Fiuu settles it, nobody knows how much is left to reverse.
+            if ($pending->isNotEmpty()) {
+                throw new FiuuRequestFailed('Cannot void a transaction while a refund of it is pending.');
+            }
+
+            if (! $this->paid() || $this->authorized() || ! $this->refundable()) {
+                return null;
+            }
+
+            $reversal = $this->refunds()->create([
+                ...$this->only($this->owner()->getForeignKeyName(), 'subscription_id'),
+                'order_id' => Cashier::orderId($this->owner ?? $this, 'rev'),
+                'type' => static::TYPE_REFUND,
+                'status' => static::STATUS_PENDING,
+                'amount' => $this->refundable(),
+                'currency' => $this->currency,
+                'payload' => ['reversal' => true],
+            ]);
+
+            $this->syncRefundedAmount();
+
+            return $reversal;
+        });
+    }
+
+    /**
+     * Determine if this gives a payment back by voiding it, not by a refund.
+     */
+    protected function isReversal(): bool
+    {
+        return $this->type === static::TYPE_REFUND && ($this->payload['reversal'] ?? false);
+    }
+
+    /**
      * @param  array<string, mixed>  $result
      */
-    protected function recordVoid(array $result): void
+    protected function recordVoid(array $result, ?self $reversal): void
     {
-        $this->getConnection()->transaction(function () use ($result) {
+        $this->getConnection()->transaction(function () use ($result, $reversal) {
             $fresh = $this->newQuery()->lockForUpdate()->findOrFail($this->getKey());
 
             $this->setRawAttributes($fresh->getAttributes(), true);
 
+            $reversal?->forceFill([
+                'status' => static::STATUS_PAID,
+                'fiuu_id' => $result['refundID'] ?? null,
+                'payload' => ['reversal' => true] + $result,
+                'paid_at' => \Carbon\Carbon::now(),
+            ])->save();
+
             if (! $this->paid() || $this->authorized()) {
-                $this->markAsFailed($result, 'Voided.');
-                $this->forceFill(['payload' => ['voided' => true] + ($this->payload ?? [])])->save();
-
-                return;
+                $this->markAsFailed($result, static::VOIDED);
             }
 
-            // From the rows, not refunded_amount, which also counts pending refunds.
-            $returned = (int) $this->refunds()->where('status', static::STATUS_PAID)->sum('amount');
-
-            if (($amount = $this->amount - $returned) > 0) {
-                $this->refunds()->create([
-                    ...$this->only($this->owner()->getForeignKeyName(), 'subscription_id'),
-                    'order_id' => Cashier::orderId($this->owner ?? $this, 'rev'),
-                    'fiuu_id' => $result['refundID'] ?? null,
-                    'type' => static::TYPE_REFUND,
-                    'status' => static::STATUS_PAID,
-                    'amount' => $amount,
-                    'currency' => $this->currency,
-                    'payload' => $result,
-                    'paid_at' => \Carbon\Carbon::now(),
-                ]);
-
-                $this->syncRefundedAmount();
-            }
+            $this->syncRefundedAmount();
         });
     }
 
@@ -559,7 +618,8 @@ class Transaction extends Model
             $this->syncRefundedAmount();
 
             // Sent before, but Fiuu's answer never arrived.
-            $unanswered = $this->refunds()->where('status', static::STATUS_PENDING)->whereNull('fiuu_id')->get();
+            $unanswered = $this->refunds()->where('status', static::STATUS_PENDING)->whereNull('fiuu_id')->get()
+                ->reject(fn (self $refund) => $refund->isReversal());
 
             $amount ??= $this->refundable() ?: $unanswered->first()?->amount;
 
@@ -595,13 +655,28 @@ class Transaction extends Model
      */
     public function refundStatus(): array
     {
+        // A void has no status to ask for: calling void() again resolves it.
+        if ($this->isReversal()) {
+            return $this->payload;
+        }
+
         $result = app(Fiuu::class)->refundStatus((string) $this->order_id);
 
-        $status = match (strtolower((string) ($result['Status'] ?? ''))) {
+        // The request never arrived, so the money it reserved is free again.
+        $lost = ($result['error_code'] ?? null) === 'INQ006' && ! $this->fiuu_id
+            && $this->created_at?->lte(\Carbon\Carbon::now()->subMinutes((int) config('cashier-fiuu.requery_after', 120)));
+
+        $status = $lost ? static::STATUS_FAILED : match (strtolower((string) ($result['Status'] ?? ''))) {
             'success' => static::STATUS_PAID,
             'rejected' => static::STATUS_FAILED,
             default => static::STATUS_PENDING,
         };
+
+        // Fiuu has it after all, though its first answer was lost. Without this
+        // the next refund of the same amount would be taken for a retry.
+        if (! $this->fiuu_id && ! empty($result['RefundID'])) {
+            $this->forceFill(['fiuu_id' => (string) $result['RefundID']])->save();
+        }
 
         if ($status !== $this->status) {
             $status === static::STATUS_PAID

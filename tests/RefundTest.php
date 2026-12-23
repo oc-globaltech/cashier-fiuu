@@ -198,22 +198,59 @@ class RefundTest extends TestCase
     }
 
     /**
-     * A refund requested while Fiuu answers the void gave nothing back yet.
+     * The void takes the whole balance before Fiuu is asked about it.
      */
-    public function test_a_refund_started_during_a_void_does_not_shrink_the_reversal(): void
+    public function test_a_refund_cannot_start_during_a_void(): void
     {
         $payment = $this->paidTransaction();
 
         Http::fake(['*' => function () use ($payment) {
-            $this->refundRow($payment, 1000, Transaction::STATUS_PENDING);
-            $payment->syncRefundedAmount();
+            try {
+                Transaction::find($payment->id)->refund(1000);
+                $this->fail('The same money was given back twice.');
+            } catch (FiuuRequestFailed) {
+            }
 
             return Http::response(['StatCode' => '00']);
         }]);
 
         $payment->void();
 
-        $this->assertSame(5000, $payment->refunds()->where('status', Transaction::STATUS_PAID)->sole()->amount);
+        $this->assertSame(5000, $payment->refunds()->sole()->amount);
+        $this->assertSame(5000, $payment->refresh()->refunded_amount);
+    }
+
+    /**
+     * Fiuu may have voided it, so nothing else may give that money back until
+     * asking again settles it.
+     */
+    public function test_a_void_whose_reply_was_lost_is_settled_by_asking_again(): void
+    {
+        $payment = $this->paidTransaction();
+        $reply = Http::response('', 504);
+        Http::fake(['*' => function () use (&$reply) {
+            return $reply;
+        }]);
+
+        foreach ([fn () => $payment->void(), fn () => $payment->refund(1000)] as $attempt) {
+            try {
+                $attempt();
+                $this->fail('An unanswered void went unnoticed.');
+            } catch (FiuuRequestFailed) {
+            }
+        }
+
+        $reply = Http::response([]);
+        $this->travel(3)->hours();
+        $this->artisan('cashier:renew')->assertSuccessful();
+        $this->assertTrue($payment->refunds()->sole()->pending());
+
+        // "Duplicate request is not allowed": the first one went through.
+        $reply = Http::response(['StatCode' => '22']);
+        $payment->void();
+
+        $this->assertTrue($payment->refunds()->sole()->paid());
+        $this->assertSame(0, $payment->refresh()->refundable());
     }
 
     /**

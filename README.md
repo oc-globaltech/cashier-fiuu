@@ -220,7 +220,7 @@ Cashier registers three routes for you:
 | `GET|POST /fiuu/return` | Browser redirect back from the payment page. Redirects only; never trusted. |
 | `GET /fiuu/notify`, `GET /fiuu/callback` | Answers `200 OK` for the merchant portal's URL "Check" button. Settles nothing. |
 
-Register the `notify` and `callback` URLs in your Fiuu merchant portal. Cashier verifies every notification's `skey` and refuses anything that does not match, and it acknowledges each webhook with `CBTOKEN:MPSTATOK` so Fiuu stops retrying.
+Register the `notify` and `callback` URLs in your Fiuu merchant portal. Cashier verifies every notification's `skey` and refuses anything that does not match, and it acknowledges each callback with `CBTOKEN:MPSTATOK` so Fiuu stops retrying. A notification gets a plain `OK`.
 
 These routes are registered without the `web` middleware group, so they are not subject to CSRF verification.
 
@@ -676,7 +676,7 @@ $transaction->capture(3000);    // or less; never more
 $transaction->void();           // release it instead
 ```
 
-Capturing turns the row into an ordinary charge, for the amount actually taken. `authorized()` tells the two apart, and `void()` also works on a payment you want to cancel outright — Fiuu allows that only on the day it was made, and it is a refund after that. A voided payment stays `paid`: the reversal is recorded in `$transaction->refunds`, already `paid`, for the amount not yet refunded. While a refund of it is pending, `void()` throws. A voided hold becomes `failed`.
+Capturing turns the row into an ordinary `checkout` payment, for the amount actually taken. `authorized()` tells the two apart, and `void()` also works on a payment you want to cancel outright — Fiuu allows that only on the day it was made, and it is a refund after that. A voided payment stays `paid`: the reversal is recorded in `$transaction->refunds`, already `paid`, for the amount not yet refunded. While a refund of it is pending, `void()` throws. If Fiuu's answer never arrives, the reversal stays pending with the money reserved until you call `void()` again. A voided hold becomes `failed`.
 
 Tell Fiuu before you start using pre-authorization; they enable it per merchant.
 
@@ -773,6 +773,8 @@ $invoice = $user->invoiceFor('Annual conference ticket', 5000);
 | `PaymentSucceeded` | Fiuu confirmed a payment. |
 | `PaymentFailed` | Fiuu refused a payment. |
 | `PaymentPaidLate` | Fiuu took the money for a payment already recorded as failed. See [Late payments](#late-payments). |
+| `PaymentMismatched` | Fiuu took another amount or currency than the order asked for. See [Money that does not match](#money-that-does-not-match). |
+| `DuplicatePaymentReported` | An order already paid was paid again. See [Money that does not match](#money-that-does-not-match). |
 | `FailureReportedAfterPaid` | Fiuu reported a failure for a payment already paid. See [Failures after payment](#failures-after-payment). |
 | `SubscriptionCreated` | A subscription record was created. |
 | `SubscriptionRenewed` | A subscription's payment cleared and its period advanced. |
@@ -894,10 +896,8 @@ $transaction = $subscription->charge();
 $this->assertTrue($transaction->failed());
 ```
 
-Settle a renewal before running `cashier:renew` again: the fake answers the
-recurring endpoint but not the requery endpoints, so a renewal left pending is
-reconciled on the next run and logged as unverifiable. It is noise rather than
-a failure, but it is confusing noise.
+Asked what became of a payment, by `reconcile()` or `cashier:renew`, the fake says
+an accepted charge was paid and a checkout you never settled was not.
 
 `Cashier::fake()` is additive: it only stubs the Fiuu hosts, so your own
 `Http::fake()` calls for other services keep working. Calling it twice returns
@@ -1053,11 +1053,13 @@ FIUU_SANDBOX_CARD_API_URL=
 - `refund()` throws `FiuuRequestFailed` for more than is left of the payment. If
   the request itself fails, the refund stays pending with its money reserved, and
   calling `refund()` again with the same amount sends that same refund.
+  `cashier:renew` frees the money if Fiuu never received it.
 - `cashier:check` fails while a 1.x `config/cashier.php` is still there, and
   takes `--without-renewals`.
 - `invoices()` no longer lists money that is only held.
 - The `subscribed` middleware no longer replaces one of your own with that name.
-- A captured hold becomes a `checkout` transaction, not a `charge`.
+- A captured hold becomes a `checkout` transaction, not a `charge`. `capture()`
+  throws for anything but a paid hold, and for more than was held.
 - `settle()` throws for any status but `paid`, `failed` and `pending`.
 - No migration runs unless you publish it. If you never published them, do so
   now: the file names are the same, so tables you already have are not created

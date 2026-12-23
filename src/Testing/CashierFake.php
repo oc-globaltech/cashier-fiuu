@@ -236,21 +236,21 @@ class CashierFake
             ];
         }
 
-        // Asking what became of a payment: it was paid, in full.
+        // Asking what became of a payment. A charge Fiuu accepted went through;
+        // an order it gave no transaction ID was never paid.
         if (str_contains($url, '/q_by_tid.php') || str_contains($url, '/q_by_oid.php')) {
             $byOrderId = isset($data['oID']);
+            $status = $byOrderId ? '11' : '00';
             $amount = (string) ($data['amount'] ?? '');
             $merchantId = $this->fiuu->merchantId();
-            $reference = (string) ($byOrderId ? $data['oID'] : ($data['txID'] ?? ''));
+            $reference = (string) ($data['oID'] ?? $data['txID'] ?? '');
 
             return [
-                'StatCode' => '00',
+                'StatCode' => $status,
                 'Amount' => $amount,
                 'Domain' => $merchantId,
-                ...($byOrderId
-                    ? ['OrderID' => $reference, 'TranID' => (string) random_int(100000, 999999)]
-                    : ['TranID' => $reference]),
-                'VrfKey' => md5($amount.$this->fiuu->secretKey().$merchantId.$reference.'00'),
+                $byOrderId ? 'OrderID' : 'TranID' => $reference,
+                'VrfKey' => md5($amount.$this->fiuu->secretKey().$merchantId.$reference.$status),
             ];
         }
 

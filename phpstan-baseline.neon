@@ -289,6 +289,24 @@ parameters:
 			path: src/Transaction.php
 
 		-
+			message: '#^Method OcGlobalTech\\CashierFiuu\\Transaction\:\:reserveReversal\(\) should return OcGlobalTech\\CashierFiuu\\Transaction\|null but returns Illuminate\\Database\\Eloquent\\Model\|null\.$#'
+			identifier: return.type
+			count: 1
+			path: src/Transaction.php
+
+		-
+			message: '#^Parameter \#1 \$callback of method Illuminate\\Support\\Collection\<int,Illuminate\\Database\\Eloquent\\Model\>\:\:first\(\) expects \(callable\(Illuminate\\Database\\Eloquent\\Model, int\)\: bool\)\|null, Closure\(OcGlobalTech\\CashierFiuu\\Transaction\)\: bool given\.$#'
+			identifier: argument.type
+			count: 1
+			path: src/Transaction.php
+
+		-
+			message: '#^Parameter \#1 \$callback of method Illuminate\\Support\\Collection\<int,Illuminate\\Database\\Eloquent\\Model\>\:\:reject\(\) expects bool\|\(callable\(Illuminate\\Database\\Eloquent\\Model, int\)\: bool\)\|Illuminate\\Database\\Eloquent\\Model, Closure\(OcGlobalTech\\CashierFiuu\\Transaction\)\: bool given\.$#'
+			identifier: argument.type
+			count: 1
+			path: src/Transaction.php
+
+		-
 			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$order_id\.$#'
 			identifier: property.notFound
 			count: 1

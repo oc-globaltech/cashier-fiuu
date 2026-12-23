@@ -59,9 +59,16 @@ class UpgradeTest extends TestCase
         $fake = Cashier::fake();
         $user = $this->createUser();
 
-        $unanswered = $user->checkout(5000)->transaction();
-        $this->assertTrue($unanswered->reconcile());
-        $this->assertTrue($unanswered->refresh()->paid());
+        // Nobody paid this one, so asking about it must not deliver anything.
+        $unpaid = $user->newSubscription('default', 'pro')->price(2900)->monthly()->checkout()->transaction();
+        $this->assertFalse($unpaid->reconcile());
+        $this->travel(3)->hours();
+        $this->assertTrue($unpaid->refresh()->reconcile());
+        $this->assertFalse($user->fresh()->subscribed());
+
+        $charge = $user->forceFill(['fiuu_token' => 'tok_1'])->charge(5000);
+        $this->assertTrue($charge->reconcile());
+        $this->assertTrue($charge->refresh()->paid());
 
         $payment = $user->checkout(5000)->transaction();
         $fake->settle($payment);

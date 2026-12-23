@@ -118,9 +118,18 @@ class Fiuu
         // Fiuu signs the fields joined without a separator, so characters can
         // be moved between neighbours: "00" + "ACME" is also "0" + "0ACME",
         // which would turn a signed success into a failure. A transaction ID is
-        // digits only, so nothing but the order ID can be shifted into it.
+        // digits only, so nothing but the order ID can be shifted into it, and
+        // an amount and a currency have only one place to meet.
+        foreach (['tranID', 'orderid', 'amount', 'currency', 'paydate', 'appcode'] as $field) {
+            if (is_array($payload[$field] ?? null)) {
+                return false;
+            }
+        }
+
         if (! in_array($payload['status'] ?? null, ['00', '11', '22'], true)
             || ! ctype_digit((string) ($payload['tranID'] ?? ''))
+            || ! preg_match('/^[\d,]*(\.\d{1,2})?$/D', (string) ($payload['amount'] ?? ''))
+            || ! preg_match('/^[a-z]*$/iD', (string) ($payload['currency'] ?? ''))
             || ! is_string($payload['domain'] ?? null)
             || strcasecmp($payload['domain'], $this->merchantId()) !== 0) {
             return false;
@@ -267,8 +276,11 @@ class Fiuu
 
         $get = fn (string $field) => (string) ($result[$field] ?? '');
 
+        // Fiuu signs the merchant ID as it spells it.
+        $merchantId = strcasecmp($get('MerchantID'), $this->merchantId()) === 0 ? $get('MerchantID') : $this->merchantId();
+
         $expected = md5(
-            $get('RefundType').$this->merchantId().$get('RefID').$get('RefundID').
+            $get('RefundType').$merchantId.$get('RefID').$get('RefundID').
             $get('TxnID').$get('Amount').$get('Status').$this->secretKey()
         );
 
