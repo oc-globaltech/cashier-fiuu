@@ -84,10 +84,6 @@ class Subscription extends Model
      */
     public function valid(): bool
     {
-        if (Cashier::$deactivatePastDue && $this->pastDue()) {
-            return false;
-        }
-
         return $this->active() || $this->onGracePeriod();
     }
 
