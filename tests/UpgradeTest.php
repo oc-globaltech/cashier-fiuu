@@ -3,6 +3,7 @@
 namespace OcGlobalTech\CashierFiuu\Tests;
 
 use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Facades\Schema;
 use OcGlobalTech\CashierFiuu\Cashier;
 use OcGlobalTech\CashierFiuu\CashierServiceProvider;
 
@@ -23,6 +24,33 @@ class UpgradeTest extends TestCase
         $this->artisan('cashier:check', ['--offline' => true, '--without-renewals' => true])
             ->expectsOutputToContain('config/cashier.php')
             ->assertFailed();
+    }
+
+    public function test_the_check_fails_on_old_variable_names_and_missing_tables(): void
+    {
+        $check = fn () => $this->artisan('cashier:check', ['--offline' => true, '--without-renewals' => true]);
+        $directory = sys_get_temp_dir().'/cashier-fiuu-'.getmypid();
+        mkdir($directory);
+        $this->app->useConfigPath($directory);
+
+        try {
+            file_put_contents("{$directory}/cashier-fiuu.php", "<?php return ['path' => env('CASHIER_PATH')];");
+            $check()->expectsOutputToContain('CASHIER_PATH')->assertFailed();
+
+            copy(__DIR__.'/../config/cashier-fiuu.php', "{$directory}/cashier-fiuu.php");
+            $check()->assertSuccessful();
+        } finally {
+            unlink("{$directory}/cashier-fiuu.php");
+            rmdir($directory);
+        }
+
+        Schema::rename('transactions', 'elsewhere');
+
+        try {
+            $check()->expectsOutputToContain('table is missing')->assertFailed();
+        } finally {
+            Schema::rename('elsewhere', 'transactions');
+        }
     }
 
     public function test_the_check_still_wants_renewals_scheduled_by_default(): void

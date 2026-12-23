@@ -4,7 +4,9 @@ namespace OcGlobalTech\CashierFiuu\Console;
 
 use Carbon\Carbon;
 use Illuminate\Console\Command;
+use Illuminate\Database\Eloquent\Builder;
 use OcGlobalTech\CashierFiuu\Cashier;
+use OcGlobalTech\CashierFiuu\Events\PaymentUnresolved;
 use OcGlobalTech\CashierFiuu\Exceptions\FiuuRequestFailed;
 use OcGlobalTech\CashierFiuu\Subscription;
 use OcGlobalTech\CashierFiuu\Transaction;
@@ -31,7 +33,47 @@ class ChargeRenewalsCommand extends Command
 
         $this->info("Charged {$charged} subscription(s).");
 
+        if ($unresolved = $this->reportUnresolved()) {
+            $this->error("{$unresolved} charge(s) have had no answer from Fiuu and need looking into.");
+
+            return self::FAILURE;
+        }
+
         return self::SUCCESS;
+    }
+
+    /**
+     * Raise the alarm for charges that hold back their subscription.
+     *
+     * Nothing here may end them, so without this the customer would keep
+     * access unbilled and nobody would know.
+     */
+    protected function reportUnresolved(): int
+    {
+        $model = Cashier::$transactionModel;
+
+        $unresolved = (new $model)->newQuery()
+            ->pending()
+            ->whereIn('type', [Transaction::TYPE_RECURRING, Transaction::TYPE_CHARGE])
+            ->where('created_at', '<=', Carbon::now()->subMinutes((int) config('cashier-fiuu.abandon_after', 1440)));
+
+        (clone $unresolved)
+            ->whereNull('error_description')
+            ->oldest()
+            ->limit((int) $this->option('limit'))
+            ->get()
+            ->each(function (Transaction $transaction) {
+                try {
+                    PaymentUnresolved::dispatch($transaction);
+
+                    $transaction->newQuery()->whereKey($transaction->getKey())->pending()
+                        ->update(['error_description' => 'Fiuu has not said how this charge ended.']);
+                } catch (Throwable $e) {
+                    $this->error("Reporting order {$transaction->order_id} failed: {$e->getMessage()}");
+                }
+            });
+
+        return $unresolved->count();
     }
 
     /**
@@ -55,7 +97,7 @@ class ChargeRenewalsCommand extends Command
                 // renew() skips a subscription with a charge already awaiting
                 // Fiuu, or one a webhook settled since this list was read.
                 try {
-                    if ($subscription->renew()) {
+                    if (($transaction = $subscription->renew()) && ! $transaction->failed()) {
                         $charged++;
                     }
                 } catch (Throwable $e) {
@@ -84,18 +126,16 @@ class ChargeRenewalsCommand extends Command
     {
         $model = Cashier::$transactionModel;
 
-        $cutoff = Carbon::now()->subMinutes((int) config('cashier-fiuu.abandon_after', 1440));
-
         (new $model)->newQuery()
             ->pending()
-            ->whereNotIn('type', [Transaction::TYPE_REFUND, Transaction::TYPE_RECURRING, Transaction::TYPE_CHARGE])
-            ->whereNull('fiuu_id')
-            ->where('created_at', '<=', $cutoff)
-            ->oldest()
+            ->where($this->abandoned(...))
+            ->oldest('updated_at')
             ->limit((int) $this->option('limit'))
             ->get()
             ->each(function (Transaction $transaction) {
                 if (! $this->reconcile($transaction)) {
+                    $transaction->newQuery()->whereKey($transaction->getKey())->touch();
+
                     return;
                 }
 
@@ -106,6 +146,13 @@ class ChargeRenewalsCommand extends Command
                     $this->error("Writing off order {$transaction->order_id} failed: {$e->getMessage()}");
                 }
             });
+    }
+
+    protected function abandoned(Builder $query): void
+    {
+        $query->whereNotIn('type', [Transaction::TYPE_REFUND, Transaction::TYPE_RECURRING, Transaction::TYPE_CHARGE])
+            ->whereNull('fiuu_id')
+            ->where('created_at', '<=', Carbon::now()->subMinutes((int) config('cashier-fiuu.abandon_after', 1440)));
     }
 
     /**
@@ -141,6 +188,9 @@ class ChargeRenewalsCommand extends Command
             (new $model)->newQuery()
                 ->pending()
                 ->where('type', $refunds ? '=' : '!=', Transaction::TYPE_REFUND)
+                // Asked about above. In both passes, rows could take turns in
+                // such a way that some never reach the write-off.
+                ->whereNot($this->abandoned(...))
                 ->where('created_at', '<=', $cutoff)
                 ->oldest('updated_at')
                 ->limit((int) $this->option('limit'))
@@ -168,8 +218,7 @@ class ChargeRenewalsCommand extends Command
             // An answer that makes no sense counts: Fiuu may have no record of
             // the order. Being down does not, and neither does a listener that
             // threw, as Fiuu may just have said the payment was made.
-            return $e instanceof FiuuRequestFailed
-                && $e->getCode() < 500 && ! in_array($e->getCode(), [408, 429], true);
+            return $e instanceof FiuuRequestFailed && $e->getCode() === 0;
         }
 
         return true;

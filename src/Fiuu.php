@@ -28,6 +28,8 @@ class Fiuu
      */
     public function recurring(array $charges): array
     {
+        $this->ensureCanCharge();
+
         $records = [];
 
         foreach (array_values($charges) as $index => $charge) {
@@ -37,6 +39,19 @@ class Fiuu
         $response = Http::asForm()->post($this->recurringUrl(), $records);
 
         return $this->decode($response);
+    }
+
+    /**
+     * Throw if a recurring charge cannot even be sent.
+     *
+     * Ask before recording a charge: once it is recorded, a failure to send
+     * looks the same as a lost reply, and that is never charged again.
+     */
+    public function ensureCanCharge(): void
+    {
+        $this->recurringUrl();
+        $this->merchantId();
+        $this->verifyKey();
     }
 
     /**

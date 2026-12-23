@@ -112,7 +112,7 @@ class MoneyTest extends TestCase
         $this->notify($renewal, ['amount' => '30.00'], 'verify')->assertOk();
         $this->notify($renewal, ['amount' => '30.00'], 'verify')->assertOk();
         $this->travel(2)->days();
-        $this->artisan('cashier:renew')->assertSuccessful();
+        $this->artisan('cashier:renew')->assertFailed();
 
         $this->assertTrue($renewal->refresh()->pending());
         $this->assertCount(1, Http::recorded(fn (Request $request) => str_contains($request->url(), 'Recurring')));

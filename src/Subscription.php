@@ -405,6 +405,14 @@ class Subscription extends Model
             $this->forceFill($previous)->save();
 
             throw $e;
+        } catch (\Throwable $e) {
+            // Nothing was sent. A charge that was sent keeps the new plan until
+            // Fiuu says how it ended.
+            if (! $this->hasPendingPayment()) {
+                $this->forceFill($previous)->save();
+            }
+
+            throw $e;
         }
     }
 
@@ -581,6 +589,8 @@ class Subscription extends Model
      */
     protected function startCharge(?int $amount, array $payload, bool $renewal): ?Transaction
     {
+        app(Fiuu::class)->ensureCanCharge();
+
         // The pending row is the renewal lock, so looking for one and taking
         // it happen under a row lock: two overlapping runs must not both bill.
         // ponytail: lockForUpdate is a no-op on SQLite, which serialises
@@ -604,14 +614,21 @@ class Subscription extends Model
 
             $amount ??= $this->amount * $this->quantity;
 
-            static::guardAgainstMinimum($amount, $this->currency);
+            if (! $renewal) {
+                static::guardAgainstMinimum($amount, $this->currency);
+            }
+
+            // Charging a subscription that already ended is asking for it back.
+            if (! $renewal && $this->canceled()) {
+                $payload['revive'] = true;
+            }
 
             return $this->transactions()->create([
                 ...$this->only($this->owner()->getForeignKeyName()),
                 'order_id' => Cashier::orderId($this->owner ?? $this, 'sub'),
                 'type' => Transaction::TYPE_RECURRING,
                 'status' => Transaction::STATUS_PENDING,
-                'amount' => $amount,
+                'amount' => max(0, $amount),
                 'currency' => $this->currency,
                 'payload' => $payload ?: null,
             ]);
@@ -621,7 +638,13 @@ class Subscription extends Model
             return null;
         }
 
-        $owner = $this->owner;
+        // Recorded, not thrown, or it would be tried first on every run and its
+        // subscription would stay valid for nothing.
+        if ($amount <= 100) {
+            return $this->failCharge($transaction, [], 'The amount is below what Fiuu accepts.');
+        }
+
+        $owner = $this->billableOwner();
 
         // The subscription keeps its own copy of the card, which would go on
         // being charged after the customer was deleted.
@@ -661,6 +684,19 @@ class Subscription extends Model
         ])->save();
 
         return $transaction;
+    }
+
+    /**
+     * The customer to charge, or null once they are deleted.
+     *
+     * Global scopes are for the application's own pages. One that hides every
+     * customer from the scheduler must not read as all of them being gone.
+     */
+    protected function billableOwner(): ?Model
+    {
+        $owner = $this->owner ?? $this->owner()->withoutGlobalScopes()->first();
+
+        return $owner && method_exists($owner, 'trashed') && $owner->trashed() ? null : $owner;
     }
 
     /**
@@ -784,6 +820,14 @@ class Subscription extends Model
             return $this;
         }
 
+        // Canceled while the charge was on its way: it stays canceled, rather
+        // than going past due and being tried again.
+        if ($this->canceled()) {
+            event(new Events\SubscriptionPaymentFailed($this, $transaction));
+
+            return $this;
+        }
+
         // A subscription whose very first payment failed never started, and
         // there is no stored card to retry it against.
         if ($this->incomplete()) {
@@ -815,7 +859,9 @@ class Subscription extends Model
     /**
      * Count the renewals refused since this subscription last took money.
      *
-     * A declined plan change is not one: the period was already paid for.
+     * A declined plan change is not one: the period was already paid for. Nor is
+     * a request Fiuu turned away because it was busy or did not accept the
+     * merchant, which says nothing about the customer's card.
      */
     public function consecutiveFailures(): int
     {
@@ -829,7 +875,8 @@ class Subscription extends Model
             ->failed()
             ->when($paidAt, fn ($query) => $query->where('created_at', '>', $paidAt))
             ->get()
-            ->reject(fn (Transaction $transaction) => isset($transaction->payload['swap_from']))
+            ->reject(fn (Transaction $transaction) => isset($transaction->payload['swap_from'])
+                || preg_match('/busy|checksum|merchant/i', (string) $transaction->error_description))
             ->count();
     }
 

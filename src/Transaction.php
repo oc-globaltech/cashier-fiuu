@@ -239,6 +239,8 @@ class Transaction extends Model
                 return true;
             }
 
+            $revived = $this->payload['revive'] ?? false;
+
             $this->storeToken($card);
 
             $this->markAsPaid($payload);
@@ -248,8 +250,9 @@ class Transaction extends Model
 
             if ($subscription) {
                 // A pending renewal's subscription can only have been canceled
-                // on purpose. A hosted page paid after canceling is a new choice.
-                $canceled = $this->type === static::TYPE_RECURRING && $subscription->canceled();
+                // on purpose. A hosted page paid after canceling is a new choice,
+                // and so is charge() on a subscription that had already ended.
+                $canceled = $this->type === static::TYPE_RECURRING && $subscription->canceled() && ! $revived;
 
                 $canceled || $subscription->hasBegun($this)
                     ? $subscription->recordSuccessfulPayment($this, $canceled)

@@ -18,6 +18,8 @@ class FiuuRequestFailed extends Exception
 
     public static function unreadable(string $body): static
     {
-        return new static("Fiuu returned an unreadable response: {$body}");
+        // An error page is as good as no answer; an empty one is what Fiuu says
+        // when it has nothing on the payment.
+        return new static("Fiuu returned an unreadable response: {$body}", trim($body) === '' ? 0 : 502);
     }
 }

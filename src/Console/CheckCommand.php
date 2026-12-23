@@ -4,6 +4,7 @@ namespace OcGlobalTech\CashierFiuu\Console;
 
 use Illuminate\Console\Command;
 use Illuminate\Console\Scheduling\Schedule;
+use OcGlobalTech\CashierFiuu\Cashier;
 use OcGlobalTech\CashierFiuu\Fiuu;
 use Throwable;
 
@@ -28,9 +29,13 @@ class CheckCommand extends Command
 
     public function handle(Fiuu $fiuu): int
     {
+        // One instance serves every call made in this process.
+        [$this->rows, $this->failed] = [[], false];
+
         $this->credentials($fiuu);
         $this->hosts($fiuu);
         $this->routes();
+        $this->tables();
 
         if (! $this->option('without-renewals')) {
             $this->schedule();
@@ -63,6 +68,13 @@ class CheckCommand extends Command
         // and whatever was changed in it silently went back to the default.
         if (config()->has('cashier.merchant_id')) {
             $this->bad('config/cashier.php', 'holds Fiuu settings that are no longer read; rename it to config/cashier-fiuu.php');
+        }
+
+        // The same file after renaming it, still reading the variables' old names.
+        $published = $this->getLaravel()->configPath('cashier-fiuu.php');
+
+        if (is_file($published) && preg_match('/CASHIER_(PATH|CURRENCY|LOGGER)/', (string) file_get_contents($published), $old)) {
+            $this->bad('config/cashier-fiuu.php', "still reads {$old[0]}; use the FIUU_ name there, as the package's own file does");
         }
 
         $verify = (string) config('cashier-fiuu.verify_key');
@@ -148,6 +160,25 @@ class CheckCommand extends Command
             str_starts_with($url, 'https://')
                 ? $this->ok($name, $url)
                 : $this->caution($name, $url.' is not https; Fiuu will not post to it in production');
+        }
+    }
+
+    protected function tables(): void
+    {
+        $models = $this->option('without-renewals')
+            ? [Cashier::$transactionModel]
+            : [Cashier::$transactionModel, Cashier::$subscriptionModel];
+
+        foreach ($models as $model) {
+            $table = (new $model)->getTable();
+
+            try {
+                (new $model)->getConnection()->getSchemaBuilder()->hasTable($table)
+                    ? $this->ok($table, 'table exists')
+                    : $this->bad($table, 'table is missing; publish cashier-fiuu-migrations and migrate');
+            } catch (Throwable $e) {
+                $this->bad($table, $e->getMessage());
+            }
         }
     }
 

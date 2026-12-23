@@ -58,7 +58,7 @@ to find it. Add the repository to your application's `composer.json`:
 Then require the package:
 
 ```bash
-composer require oc-globaltech/cashier-fiuu:^1.0
+composer require oc-globaltech/cashier-fiuu:^2.0
 ```
 
 `no-api` and `preferred-install` are both needed for a private repository:
@@ -133,7 +133,7 @@ Cashier Fiuu follows semantic versioning. Releases are tagged `v1.3.2`, and each
 | `1.1`  | `v1.1.0`       | 10 - 13 |
 | `1.0`  | `v1.0.1`       | 10 - 13 |
 
-Requiring `^1.0` picks up every 1.x release, which is what you want. Composer resolves from the tags, so the branch names only matter if you track unreleased work:
+Requiring `^2.0` picks up every 2.x release, which is what you want. Composer resolves from the tags, so the branch names only matter if you track unreleased work:
 
 ```bash
 composer require oc-globaltech/cashier-fiuu:2.0.x-dev
@@ -775,6 +775,7 @@ $invoice = $user->invoiceFor('Annual conference ticket', 5000);
 | `PaymentPaidLate` | Fiuu took the money for a payment already recorded as failed. See [Late payments](#late-payments). |
 | `PaymentMismatched` | Fiuu took another amount or currency than the order asked for. See [Money that does not match](#money-that-does-not-match). |
 | `DuplicatePaymentReported` | An order already paid was paid again. See [Money that does not match](#money-that-does-not-match). |
+| `PaymentUnresolved` | Fiuu has not said how a renewal or `charge()` ended. See [Unanswered charges](#unanswered-charges). |
 | `FailureReportedAfterPaid` | Fiuu reported a failure for a payment already paid. See [Failures after payment](#failures-after-payment). |
 | `SubscriptionCreated` | A subscription record was created. |
 | `SubscriptionRenewed` | A subscription's payment cleared and its period advanced. |
@@ -817,6 +818,20 @@ To deliver, call `$transaction->storeToken($event->card)`, then
 `$subscription->recordFirstPayment($transaction)` to start the subscription or
 `recordSuccessfulPayment($transaction)` to renew it. Fiuu hands the card over
 only once: without it a started subscription has nothing to charge.
+
+### Unanswered charges
+
+When the reply to a renewal or a `charge()` is lost, Fiuu may or may not have
+taken the money. Cashier keeps asking, and neither gives the charge up nor sends
+it again, so its subscription is not billed and stays valid meanwhile. After
+`FIUU_ABANDON_AFTER` minutes, `PaymentUnresolved` fires once and `cashier:renew`
+exits non-zero on every run until the charge is settled. Look the order up in the
+merchant portal, then:
+
+```php
+$transaction->settle('paid');     // Fiuu took it
+$transaction->settle('failed');   // it did not: a renewal is tried again
+```
 
 ### Money that does not match
 
@@ -1029,18 +1044,27 @@ FIUU_SANDBOX_CARD_API_URL=
 - `laravel/cashier` reads four of the old environment variables too. Rename
   `CASHIER_PATH`, `CASHIER_CURRENCY`, `CASHIER_CURRENCY_LOCALE` and
   `CASHIER_LOGGER` to `FIUU_PATH`, `FIUU_CURRENCY`, `FIUU_CURRENCY_LOCALE` and
-  `FIUU_LOGGER`. If you changed the path and miss this, the webhook moves back
+  `FIUU_LOGGER`, both in `.env` and in the renamed config file, whose `env()`
+  calls still carry the old names. If you changed the path and miss this, the webhook moves back
   to `/fiuu` and Fiuu's notices get a 404.
 - `cashier:renew` no longer writes off a charge against a stored card, even one
   whose reply from Fiuu was lost. It stays pending until Fiuu says how it ended,
-  and its subscription is not charged again meanwhile.
+  and its subscription is not charged again meanwhile. Past `FIUU_ABANDON_AFTER`
+  it fires `PaymentUnresolved` and the command exits non-zero. See
+  [Unanswered charges](#unanswered-charges).
+- A renewal Fiuu turns away because it is busy, or because of your merchant ID
+  or key, no longer counts towards `max_retries`.
 - `requery()` and `reconcile()` on a failed payment first ask Fiuu for every
   attempt on the order, so a payment made with a second card is found.
 - A subscription canceled while its renewal is pending stays canceled when Fiuu
   confirms the charge. The period it paid for becomes the grace period.
 - A renewal for a deleted customer is recorded as failed instead of charging the
   card the subscription still holds.
-- `quantity()` and `updateQuantity()` throw for anything below 1.
+- `quantity()` and `updateQuantity()` throw for anything below 1. A subscription
+  that already has such a quantity fails its renewals and lapses.
+- `subscription()` returns a valid subscription before a newer one that is not.
+- `Subscription::recordSuccessfulPayment()` takes a second parameter. Add it if
+  you override the method.
 - A declined `swapAndInvoice()` no longer counts towards `max_retries`.
 - Webhooks read the request body only, and refuse a payload whose `status` is not
   `00`, `11` or `22` or whose `domain` is not your merchant ID. A notification
@@ -1054,7 +1078,8 @@ FIUU_SANDBOX_CARD_API_URL=
   the request itself fails, the refund stays pending with its money reserved, and
   calling `refund()` again with the same amount sends that same refund.
   `cashier:renew` frees the money if Fiuu never received it.
-- `cashier:check` fails while a 1.x `config/cashier.php` is still there, and
+- `cashier:check` fails while a 1.x `config/cashier.php` is still there, while the
+  config file reads an old variable name, and while a table is missing. It also
   takes `--without-renewals`.
 - `invoices()` no longer lists money that is only held.
 - The `subscribed` middleware no longer replaces one of your own with that name.

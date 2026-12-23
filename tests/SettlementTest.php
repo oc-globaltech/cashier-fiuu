@@ -10,7 +10,9 @@ use OcGlobalTech\CashierFiuu\Events\FailureReportedAfterPaid;
 use OcGlobalTech\CashierFiuu\Events\PaymentFailed;
 use OcGlobalTech\CashierFiuu\Events\PaymentPaidLate;
 use OcGlobalTech\CashierFiuu\Events\PaymentSucceeded;
+use OcGlobalTech\CashierFiuu\Events\PaymentUnresolved;
 use OcGlobalTech\CashierFiuu\Events\SubscriptionRenewed;
+use OcGlobalTech\CashierFiuu\Exceptions\FiuuRequestFailed;
 use OcGlobalTech\CashierFiuu\Exceptions\IncompletePayment;
 use OcGlobalTech\CashierFiuu\Exceptions\SubscriptionUpdateFailure;
 use OcGlobalTech\CashierFiuu\Fiuu;
@@ -443,7 +445,7 @@ class SettlementTest extends TestCase
         }]);
 
         $this->travel(2)->days();
-        $this->artisan('cashier:renew')->assertSuccessful();
+        $this->artisan('cashier:renew')->assertFailed();
 
         $this->assertTrue($renewal->refresh()->pending());
 
@@ -485,7 +487,7 @@ class SettlementTest extends TestCase
         $this->assertNull($renewal->fiuu_id);
 
         $this->travel(2)->days();
-        $this->artisan('cashier:renew')->assertSuccessful();
+        $this->artisan('cashier:renew')->assertFailed();
 
         $this->assertTrue($renewal->refresh()->pending());
         $this->assertSame(1, $sent);
@@ -569,6 +571,10 @@ class SettlementTest extends TestCase
         $this->artisan('cashier:renew')->assertSuccessful();
         $this->assertTrue($payment->refresh()->pending());
 
+        $status = 403;
+        $this->artisan('cashier:renew')->assertSuccessful();
+        $this->assertTrue($payment->refresh()->pending());
+
         $status = 429;
         $this->artisan('cashier:renew')->assertSuccessful();
         $this->assertTrue($payment->refresh()->pending());
@@ -639,6 +645,28 @@ class SettlementTest extends TestCase
         $this->assertTrue($other->refresh()->paid());
     }
 
+    public function test_a_checkout_that_cannot_be_settled_does_not_block_the_write_off(): void
+    {
+        $stuck = $this->createUser()->checkout(2900)->transaction();
+        $this->travel(1)->minutes();
+        $abandoned = $this->createUser(['email' => 'other@example.com'])->checkout(2900)->transaction();
+
+        Event::listen(PaymentSucceeded::class, fn () => throw new \RuntimeException('broken listener'));
+        Http::fake(fn ($request) => $request['oID'] === $stuck->order_id
+            ? Http::response(['VrfKey' => md5('29.00top-secret-keyACME'.$stuck->order_id.'00')] + $this->requeryReply($stuck, '00'))
+            : Http::response([]));
+
+        $this->travel(2)->days();
+
+        foreach (range(1, 2) as $run) {
+            $this->artisan('cashier:renew', ['--limit' => 1])->assertSuccessful();
+            $this->travel(1)->hours();
+        }
+
+        $this->assertTrue($stuck->refresh()->pending());
+        $this->assertTrue($abandoned->refresh()->failed());
+    }
+
     public function test_a_subscription_awaiting_fiuu_does_not_use_up_the_limit(): void
     {
         $this->pendingRenewal($this->subscription(['next_billing_at' => now()->subDays(2)]));
@@ -676,6 +704,142 @@ class SettlementTest extends TestCase
 
         $this->assertSame(1, $subscription->consecutiveFailures());
         $this->assertTrue($subscription->refresh()->pastDue());
+    }
+
+    /**
+     * It may not be given up nor sent again, so somebody has to be told.
+     */
+    public function test_a_charge_fiuu_never_answers_for_is_reported_once(): void
+    {
+        Event::fake([PaymentUnresolved::class]);
+        Http::fake(['*' => Http::response('', 503)]);
+
+        $renewal = $this->pendingRenewal($this->paidSubscription(), ['fiuu_id' => null]);
+
+        $this->travel(3)->hours();
+        $this->artisan('cashier:renew')->assertSuccessful();
+        Event::assertNotDispatched(PaymentUnresolved::class);
+
+        $this->travel(2)->days();
+        $this->artisan('cashier:renew')->assertFailed();
+        $this->artisan('cashier:renew')->assertFailed();
+
+        $this->assertTrue($renewal->refresh()->pending());
+        Event::assertDispatchedTimes(PaymentUnresolved::class, 1);
+
+        $renewal->settle(Transaction::STATUS_PAID);
+        $this->assertNull($renewal->refresh()->error_description);
+        $this->artisan('cashier:renew')->assertSuccessful();
+    }
+
+    public function test_a_charge_that_cannot_be_sent_is_not_recorded(): void
+    {
+        config()->set('cashier-fiuu.sandbox', true);
+        Http::fake(['*' => Http::response([['status' => 'accepted', 'tranID' => 1]])]);
+
+        $subscription = $this->paidSubscription();
+        $this->artisan('cashier:renew')->assertSuccessful();
+
+        foreach ([fn () => $subscription->swapAndInvoice('enterprise', 9900), fn () => $subscription->owner->charge(5000)] as $charge) {
+            try {
+                $charge();
+                $this->fail('A charge was made without a host to send it to.');
+            } catch (FiuuRequestFailed) {
+            }
+        }
+
+        $this->assertSame('pro', $subscription->refresh()->plan);
+        $this->assertSame(1, Transaction::count());
+
+        config()->set('cashier-fiuu.sandbox_recurring_url', 'https://sandbox.example/Recurring');
+        $this->artisan('cashier:renew')->assertSuccessful();
+        $this->assertTrue($subscription->hasPendingPayment());
+    }
+
+    /**
+     * A rotated key or a busy gateway says nothing about the customer's card.
+     */
+    public function test_a_request_fiuu_turns_away_does_not_end_the_subscription(): void
+    {
+        $subscription = $this->paidSubscription();
+        $reason = 'Incorrect checksum';
+        Http::fake(['*' => function () use (&$reason) {
+            return Http::response([['status' => 'failed', 'reason' => $reason]]);
+        }]);
+
+        foreach (['Incorrect checksum', 'System is busy now', 'Merchant info not found', 'Incorrect checksum'] as $reason) {
+            $this->artisan('cashier:renew')->assertSuccessful();
+            $this->travel(25)->hours();
+        }
+
+        $this->assertTrue($subscription->refresh()->pastDue());
+
+        foreach (range(1, 3) as $try) {
+            $reason = 'Token not found';
+            $this->artisan('cashier:renew')->assertSuccessful();
+            $this->travel(25)->hours();
+        }
+
+        $this->assertTrue($subscription->refresh()->ended());
+    }
+
+    /**
+     * 1.x let a quantity of zero through.
+     */
+    public function test_a_subscription_that_costs_nothing_lapses_and_blocks_nobody(): void
+    {
+        config()->set('cashier-fiuu.max_retries', 1);
+        Http::fake(['*' => Http::response([['status' => 'accepted', 'tranID' => 1]])]);
+
+        $free = $this->subscription(['quantity' => 0, 'next_billing_at' => now()->subDays(5)]);
+        $due = $this->subscription([], $this->createUser(['email' => 'b@example.com', 'fiuu_token' => 'tok_9']));
+
+        $this->artisan('cashier:renew', ['--limit' => 1])->expectsOutputToContain('Charged 0')->assertSuccessful();
+        $this->artisan('cashier:renew', ['--limit' => 1])->assertSuccessful();
+
+        $this->assertTrue($free->refresh()->ended());
+        $this->assertTrue($due->hasPendingPayment());
+    }
+
+    public function test_a_customer_hidden_by_a_global_scope_is_still_charged(): void
+    {
+        Http::fake(['*' => Http::response([['status' => 'accepted', 'tranID' => 1]])]);
+        $subscription = $this->paidSubscription();
+
+        User::addGlobalScope('tenant', fn ($query) => $query->whereKey(0));
+
+        try {
+            $this->artisan('cashier:renew')->assertSuccessful();
+        } finally {
+            User::clearBootedModels();
+            \Illuminate\Database\Eloquent\Model::setAllGlobalScopes([]);
+        }
+
+        $this->assertTrue($subscription->hasPendingPayment());
+        Http::assertSent(fn ($request) => str_contains($request->data()[0], 'ali@example.com'));
+    }
+
+    public function test_a_renewal_refused_after_canceling_does_not_go_past_due(): void
+    {
+        $subscription = $this->paidSubscription();
+        $renewal = $this->pendingRenewal($subscription);
+
+        $subscription->cancelNow();
+        $this->notify($renewal, '11')->assertOk();
+
+        $this->assertTrue($subscription->refresh()->ended());
+        $this->assertFalse($subscription->pastDue());
+    }
+
+    public function test_charging_a_subscription_that_ended_brings_it_back(): void
+    {
+        Http::fake(['*' => Http::response([['status' => 'accepted', 'tranID' => 77001]])]);
+
+        $subscription = $this->paidSubscription()->cancelNow();
+        $this->notify($subscription->charge())->assertOk();
+
+        $this->assertTrue($subscription->refresh()->active());
+        $this->assertNull($subscription->ends_at);
     }
 
     public function test_a_quantity_below_one_is_refused(): void

@@ -33,6 +33,7 @@ trait PerformsCharges
         Subscription::guardAgainstMinimum($amount, $currency);
 
         $fiuu = app(Fiuu::class);
+        $fiuu->ensureCanCharge();
 
         $transaction = $this->transactions()->create([
             'order_id' => $options['order_id'] ?? Cashier::orderId($this, 'chg'),
