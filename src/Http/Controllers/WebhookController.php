@@ -66,8 +66,6 @@ class WebhookController extends Controller
         // The body only: Fiuu posts, so a query string is somebody else's.
         $payload = $request->post();
 
-        WebhookReceived::dispatch($payload);
-
         $transaction = $this->transaction($payload['orderid'] ?? null);
 
         if (! $transaction) {
@@ -83,6 +81,8 @@ class WebhookController extends Controller
             // No acknowledgement: an unverified payload must not stop the retries.
             return new Response('Invalid signature.', 403);
         }
+
+        WebhookReceived::dispatch($payload);
 
         if (Cashier::$notificationHandler) {
             call_user_func(Cashier::$notificationHandler, $transaction, $payload);

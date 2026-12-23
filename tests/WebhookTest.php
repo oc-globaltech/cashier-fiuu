@@ -7,6 +7,7 @@ use Illuminate\Support\Facades\Http;
 use OcGlobalTech\CashierFiuu\Cashier;
 use OcGlobalTech\CashierFiuu\Events\PaymentSucceeded;
 use OcGlobalTech\CashierFiuu\Events\WebhookHandled;
+use OcGlobalTech\CashierFiuu\Events\WebhookReceived;
 use OcGlobalTech\CashierFiuu\Fiuu;
 use OcGlobalTech\CashierFiuu\Http\Controllers\WebhookController;
 use OcGlobalTech\CashierFiuu\Subscription;
@@ -330,6 +331,20 @@ class WebhookTest extends TestCase
         $this->post(route('cashier.callback'), $payload)->assertOk();
         Http::assertSentCount($asked);
         Http::assertSent(fn ($request) => $request['txID'] === '100000' && $request['amount'] === '29.00');
+    }
+
+    public function test_only_a_verified_notification_is_announced(): void
+    {
+        Event::fake([WebhookReceived::class]);
+
+        $payload = $this->payload($this->createUser()->checkout(2900)->transaction());
+
+        $this->post(route('cashier.notify'), ['skey' => str_repeat('0', 32)] + $payload)->assertForbidden();
+        $this->post(route('cashier.notify'), ['orderid' => 'nobody'] + $payload)->assertNotFound();
+        Event::assertNotDispatched(WebhookReceived::class);
+
+        $this->fiuuPosts('cashier.notify', $payload)->assertOk();
+        Event::assertDispatchedTimes(WebhookReceived::class, 1);
     }
 
     public function test_a_hold_that_was_asked_for_is_recorded(): void
