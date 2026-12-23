@@ -117,8 +117,10 @@ class Fiuu
 
         // Fiuu signs the fields joined without a separator, so characters can
         // be moved between neighbours: "00" + "ACME" is also "0" + "0ACME",
-        // which would turn a signed success into a failure.
+        // which would turn a signed success into a failure. A transaction ID is
+        // digits only, so nothing but the order ID can be shifted into it.
         if (! in_array($payload['status'] ?? null, ['00', '11', '22'], true)
+            || ! ctype_digit((string) ($payload['tranID'] ?? ''))
             || ! is_string($payload['domain'] ?? null)
             || strcasecmp($payload['domain'], $this->merchantId()) !== 0) {
             return false;
@@ -317,6 +319,9 @@ class Fiuu
     public function capture(string $transactionId, string $amount): array
     {
         $response = Http::asForm()->post($this->apiUrl().'/RMS/API/capstxn/index.php', [
+            // Fiuu's specification names it both ways, in the request table and
+            // in the skey formula.
+            'tranID' => $transactionId,
             'txnID' => $transactionId,
             'amount' => $amount,
             'domain' => $this->merchantId(),

@@ -769,7 +769,7 @@ $invoice = $user->invoiceFor('Annual conference ticket', 5000);
 | `SubscriptionCanceled` | A subscription was canceled. |
 | `SubscriptionResumed` | A canceled subscription was resumed within its grace period. |
 
-Payment and subscription events fire inside the database transaction that settles the payment. A listener that throws rolls the settlement back, and Fiuu's retry or the next `cashier:renew` applies it again, so make fulfilment listeners `ShouldQueue` rather than doing slow or non-repeatable work inline. Give them `public $afterCommit = true;` (or set `after_commit` on the queue connection), or a worker may pick the job up before the settlement commits, or even after it rolls back.
+Payment and subscription events fire inside the database transaction that settles the payment. A listener that throws rolls the settlement back, and Fiuu's retry or the next `cashier:renew` applies it again (for a [late payment](#late-payments), only Fiuu's retry does), so make fulfilment listeners `ShouldQueue` rather than doing slow or non-repeatable work inline. Give them `public $afterCommit = true;` (or set `after_commit` on the queue connection), or a worker may pick the job up before the settlement commits, or even after it rolls back.
 
 ```php
 use OcGlobalTech\CashierFiuu\Events\PaymentFailed;
@@ -803,6 +803,19 @@ To deliver, call `$transaction->storeToken($event->card)`, then
 `$subscription->recordFirstPayment($transaction)` to start the subscription or
 `recordSuccessfulPayment($transaction)` to renew it. Fiuu hands the card over
 only once: without it a started subscription has nothing to charge.
+
+### Money that does not match
+
+The customer's browser carries the payment request to Fiuu, so its amount or
+currency can be edited on the way. When Fiuu reports a payment that is not what
+the order asked for, the transaction becomes `failed`, nothing is delivered, and
+`PaymentMismatched` fires after `PaymentFailed`. **Fiuu holds that money:**
+`$event->payload` says how much, so refund it through the merchant portal or
+settle it with the customer.
+
+`DuplicatePaymentReported` fires when an order already paid is paid again. The
+transaction keeps the first payment; `$event->payload['tranID']` is the second,
+which you will usually want to refund.
 
 ### Failures after payment
 
@@ -1016,6 +1029,15 @@ FIUU_SANDBOX_CARD_API_URL=
   `00`, `11` or `22` or whose `domain` is not your merchant ID. A notification
   for an unknown order is no longer acknowledged, so Fiuu sends it again.
 - `void()` throws `FiuuRequestFailed` while a refund of the payment is pending.
+- A payment whose amount or currency is not what the order asked for is recorded
+  as failed and fires `PaymentMismatched`. See
+  [Money that does not match](#money-that-does-not-match).
+- A second successful payment on a paid order fires `DuplicatePaymentReported`.
+- `refund()` throws `FiuuRequestFailed` for more than is left of the payment. If
+  the request itself fails, the refund stays pending with its money reserved, and
+  calling `refund()` again with the same amount sends that same refund.
+- A captured hold becomes a `checkout` transaction, not a `charge`.
+- `settle()` throws for any status but `paid`, `failed` and `pending`.
 - No migration runs unless you publish it. If you never published them, do so
   now: the file names are the same, so tables you already have are not created
   again. Or set `Cashier::$runsMigrations = true` in a service provider's

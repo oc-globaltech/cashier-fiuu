@@ -10,7 +10,6 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Arr;
-use Illuminate\Support\Facades\DB;
 use OcGlobalTech\CashierFiuu\Exceptions\InvalidAmount;
 use OcGlobalTech\CashierFiuu\Exceptions\SubscriptionUpdateFailure;
 
@@ -586,7 +585,7 @@ class Subscription extends Model
         // it happen under a row lock: two overlapping runs must not both bill.
         // ponytail: lockForUpdate is a no-op on SQLite, which serialises
         // writers itself; add a unique billing-period key if that falls short.
-        $transaction = DB::transaction(function () use (&$amount, $payload, $renewal) {
+        $transaction = $this->getConnection()->transaction(function () use (&$amount, $payload, $renewal) {
             $fresh = $this->newQuery()->lockForUpdate()->find($this->getKey());
 
             $this->setRawAttributes($fresh->getAttributes(), true);

@@ -56,6 +56,11 @@ class Checkout implements Responsable
      */
     public function authorizeOnly(): static
     {
+        // A hold is not a payment, and must not be recorded as one.
+        if (! $this->transaction->subscription_id) {
+            $this->transaction->forceFill(['type' => Transaction::TYPE_AUTHORIZATION])->save();
+        }
+
         return $this->withOptions(['tcctype' => 'AUTH']);
     }
 

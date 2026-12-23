@@ -8,7 +8,6 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Arr;
-use Illuminate\Support\Facades\DB;
 use OcGlobalTech\CashierFiuu\Exceptions\FiuuRequestFailed;
 
 /**
@@ -162,9 +161,9 @@ class Transaction extends Model
             'error_code' => $payload['error_code'] ?? $this->error_code,
             'error_description' => $reason ?: ($payload['error_desc'] ?? $this->error_description),
             // Merged, so the swap_from marker charge() stored survives until
-            // recordFailedPayment() reads it. An incoming one is never trusted:
+            // recordFailedPayment() reads it. Incoming markers are never trusted:
             // webhook fields outside the signature are the sender's to choose.
-            'payload' => array_merge($this->payload ?? [], Arr::except($payload, 'swap_from')),
+            'payload' => array_merge($this->payload ?? [], Arr::except($payload, ['swap_from', 'voided'])),
         ])->save();
 
         return $this;
@@ -194,7 +193,11 @@ class Transaction extends Model
             return false;
         }
 
-        return DB::transaction(function () use ($status, $payload, $card, $reason) {
+        if (! in_array($status, [static::STATUS_PAID, static::STATUS_FAILED], true)) {
+            throw new \InvalidArgumentException("A payment cannot be settled as [{$status}].");
+        }
+
+        return $this->getConnection()->transaction(function () use ($status, $payload, $card, $reason) {
             $fresh = $this->newQuery()->lockForUpdate()->find($this->getKey());
 
             if (! $fresh || $fresh->status === $status || $fresh->paid()) {
@@ -203,6 +206,15 @@ class Transaction extends Model
 
             $this->setRawAttributes($fresh->getAttributes(), true);
             $this->unsetRelations();
+
+            // Fiuu released the money, so an old notice must not bring it back.
+            if ($this->payload['voided'] ?? false) {
+                return false;
+            }
+
+            if ($status === static::STATUS_PAID && $mismatch = $this->mismatch($payload)) {
+                return $this->rejectMismatch($payload, $mismatch);
+            }
 
             if ($status === static::STATUS_FAILED) {
                 $this->markAsFailed($payload, $reason);
@@ -246,6 +258,58 @@ class Transaction extends Model
     }
 
     /**
+     * How the money Fiuu reports differs from what this order asked for.
+     *
+     * The customer carries the payment request to Fiuu and can edit it on the
+     * way, so a valid signature proves who answered, not that the price was
+     * paid. A field Fiuu left out is not held against the payment.
+     *
+     * @param  array<string, mixed>  $payload
+     */
+    protected function mismatch(array $payload): ?string
+    {
+        $amount = str_replace(',', '', (string) ($payload['amount'] ?? ''));
+        $currency = strtoupper((string) ($payload['currency'] ?? ''));
+
+        // Fiuu allows a two letter code, which for ringgit is the old one.
+        $currency = $currency === 'RM' ? 'MYR' : $currency;
+
+        $same = ($amount === '' || (is_numeric($amount) && (int) round((float) $amount * 100) === $this->amount))
+            && ($currency === '' || $currency === strtoupper((string) $this->currency));
+
+        return $same ? null : trim("Fiuu took {$currency} {$amount} for an order of {$this->currency} ")
+            .' '.app(Fiuu::class)->formatAmount($this->amount).'.';
+    }
+
+    /**
+     * Record money that does not match the order as a failed payment.
+     *
+     * @param  array<string, mixed>  $payload
+     */
+    protected function rejectMismatch(array $payload, string $reason): bool
+    {
+        if ($this->failed()
+            && $this->error_description === $reason
+            && $this->fiuu_id === (string) ($payload['tranID'] ?? '')) {
+            return false;
+        }
+
+        $wasPending = $this->pending();
+
+        $this->markAsFailed($payload, $reason);
+
+        if ($wasPending) {
+            $this->subscription?->recordFailedPayment($this);
+
+            Events\PaymentFailed::dispatch($this);
+        }
+
+        Events\PaymentMismatched::dispatch($this, $payload);
+
+        return true;
+    }
+
+    /**
      * Apply a payment status notification whose signature has been verified.
      *
      * Fiuu retries a webhook up to four times, and a pending charge may be
@@ -269,7 +333,7 @@ class Transaction extends Model
         $settled = $this->settle($status, $payload, is_array($extraP) ? $extraP : []);
 
         if (! $settled) {
-            $this->reportFailureAfterPaid($status, $payload);
+            $this->reportAfterPaid($status, $payload);
         }
 
         return $settled;
@@ -278,10 +342,23 @@ class Transaction extends Model
     /**
      * @param  array<string, mixed>  $payload
      */
-    protected function reportFailureAfterPaid(string $status, array $payload): void
+    protected function reportAfterPaid(string $status, array $payload): void
     {
-        if ($status === static::STATUS_FAILED && ($fresh = $this->fresh())?->paid()) {
+        $fresh = $this->fresh();
+
+        if (! $fresh?->paid()) {
+            return;
+        }
+
+        if ($status === static::STATUS_FAILED) {
             Events\FailureReportedAfterPaid::dispatch($fresh, $payload);
+        }
+
+        $transactionId = (string) ($payload['tranID'] ?? $payload['TranID'] ?? '');
+
+        if ($status === static::STATUS_PAID
+            && $transactionId !== '' && $fresh->fiuu_id && $transactionId !== $fresh->fiuu_id) {
+            Events\DuplicatePaymentReported::dispatch($fresh, $payload);
         }
     }
 
@@ -307,7 +384,9 @@ class Transaction extends Model
 
         if (($result['StatCode'] ?? null) === '00') {
             $this->forceFill([
-                'type' => static::TYPE_CHARGE,
+                // Still a payment made on the hosted page, so Fiuu keeps signing
+                // its notifications the way it did for the hold.
+                'type' => static::TYPE_CHECKOUT,
                 'amount' => $amount,
                 'payload' => $result,
             ])->save();
@@ -352,13 +431,14 @@ class Transaction extends Model
      */
     protected function recordVoid(array $result): void
     {
-        DB::transaction(function () use ($result) {
+        $this->getConnection()->transaction(function () use ($result) {
             $fresh = $this->newQuery()->lockForUpdate()->findOrFail($this->getKey());
 
             $this->setRawAttributes($fresh->getAttributes(), true);
 
             if (! $this->paid() || $this->authorized()) {
                 $this->markAsFailed($result, 'Voided.');
+                $this->forceFill(['payload' => ['voided' => true] + ($this->payload ?? [])])->save();
 
                 return;
             }
@@ -370,6 +450,7 @@ class Transaction extends Model
                 $this->refunds()->create([
                     ...$this->only($this->owner()->getForeignKeyName(), 'subscription_id'),
                     'order_id' => Cashier::orderId($this->owner ?? $this, 'rev'),
+                    'fiuu_id' => $result['refundID'] ?? null,
                     'type' => static::TYPE_REFUND,
                     'status' => static::STATUS_PAID,
                     'amount' => $amount,
@@ -408,6 +489,10 @@ class Transaction extends Model
      * Refund this transaction, in full or in part.
      *
      * The amount is in minor units and defaults to whatever is left unrefunded.
+     *
+     * If the request fails on the way, nobody knows whether Fiuu took it, so the
+     * refund stays pending and its money reserved. Calling this again with the
+     * same amount sends the same refund, which Fiuu will not pay twice.
      */
     public function refund(?int $amount = null): static
     {
@@ -415,26 +500,21 @@ class Transaction extends Model
             throw new FiuuRequestFailed('Cannot refund a transaction that Fiuu never assigned an ID.');
         }
 
-        $amount ??= $this->refundable();
+        $refund = $this->reserveRefund($amount);
 
         $fiuu = app(Fiuu::class);
 
-        // Fiuu settles refunds over days, so the refund is its own record and
-        // starts pending. Only once Fiuu says 'success' is the money gone.
-        $refund = $this->refunds()->create([
-            ...$this->only($this->owner()->getForeignKeyName(), 'subscription_id'),
-            'order_id' => Cashier::orderId($this->owner ?? $this, 'rfd'),
-            'type' => static::TYPE_REFUND,
-            'status' => static::STATUS_PENDING,
-            'amount' => $amount,
-            'currency' => $this->currency,
-        ]);
-
         $result = $fiuu->refund(
             (string) $this->fiuu_id,
-            $fiuu->formatAmount($amount),
+            $fiuu->formatAmount($refund->amount),
             (string) $refund->order_id
         );
+
+        // Fiuu has this reference already: the reply to the first try was lost.
+        // How it ended is for refundStatus() to find out.
+        if (($result['error_code'] ?? null) === 'PR016') {
+            return $this->syncRefundedAmount();
+        }
 
         // Only '00' and '22' mean Fiuu took the refund; an error response
         // carries no Status at all, so this has to be a positive check. The
@@ -446,6 +526,49 @@ class Transaction extends Model
         }
 
         return $this->syncRefundedAmount();
+    }
+
+    /**
+     * Take the refund's money out of what is left, before Fiuu is asked.
+     *
+     * Under a lock, so two refunds at once cannot both spend the same balance.
+     */
+    protected function reserveRefund(?int $amount): self
+    {
+        return $this->getConnection()->transaction(function () use ($amount) {
+            $fresh = $this->newQuery()->lockForUpdate()->findOrFail($this->getKey());
+
+            $this->setRawAttributes($fresh->getAttributes(), true);
+            $this->syncRefundedAmount();
+
+            // Sent before, but Fiuu's answer never arrived.
+            $unanswered = $this->refunds()->where('status', static::STATUS_PENDING)->whereNull('fiuu_id')->get();
+
+            $amount ??= $this->refundable() ?: $unanswered->first()?->amount;
+
+            if ($refund = $unanswered->firstWhere('amount', $amount)) {
+                return $refund;
+            }
+
+            if (! $amount || $amount < 0 || $amount > $this->refundable()) {
+                throw new FiuuRequestFailed('Cannot refund more than is left of the payment.');
+            }
+
+            // Fiuu settles refunds over days, so the refund is its own record and
+            // starts pending. Only once Fiuu says 'success' is the money gone.
+            $refund = $this->refunds()->create([
+                ...$this->only($this->owner()->getForeignKeyName(), 'subscription_id'),
+                'order_id' => Cashier::orderId($this->owner ?? $this, 'rfd'),
+                'type' => static::TYPE_REFUND,
+                'status' => static::STATUS_PENDING,
+                'amount' => $amount,
+                'currency' => $this->currency,
+            ]);
+
+            $this->syncRefundedAmount();
+
+            return $refund;
+        });
     }
 
     /**
@@ -543,7 +666,12 @@ class Transaction extends Model
             ? $fiuu->queryByOrderId((string) $this->order_id, $amount)
             : $fiuu->requery((string) $transactionId, $amount);
 
-        if (! $fiuu->verifyRequery($result, $byOrderId)) {
+        // Signed, and about the payment that was asked for.
+        $matches = $byOrderId
+            ? (string) ($result['OrderID'] ?? '') === (string) $this->order_id
+            : (string) ($result['TranID'] ?? '') === (string) $transactionId;
+
+        if (! $matches || ! $fiuu->verifyRequery($result, $byOrderId)) {
             throw FiuuRequestFailed::unverifiable((string) $this->order_id);
         }
 
@@ -596,10 +724,12 @@ class Transaction extends Model
         ] : [
             'tranID' => $result['TranID'] ?? $this->fiuu_id,
             'channel' => $result['Channel'] ?? null,
+            'amount' => $result['Amount'] ?? null,
+            'currency' => $result['Currency'] ?? null,
         ], $result);
 
         if (! $settled) {
-            $this->reportFailureAfterPaid($status, $result);
+            $this->reportAfterPaid($status, $result);
         }
 
         return $settled;

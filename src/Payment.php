@@ -91,7 +91,7 @@ class Payment
             (string) $this->transaction->order_id,
             $fiuu->formatAmount($this->transaction->amount),
             $returnUrl,
-            $options
+            $options + ['TxnCurrency' => $this->transaction->currency]
         );
     }
 
@@ -117,7 +117,7 @@ class Payment
             (string) $this->transaction->order_id,
             $expiryMonth,
             $expiryYear,
-            $options
+            $options + ['TxnCurrency' => $this->transaction->currency]
         );
     }
 

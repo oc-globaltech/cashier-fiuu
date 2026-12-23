@@ -55,7 +55,7 @@ class AuthorizationTest extends TestCase
 
         // Captured for less than was held, so the record follows the money.
         $this->assertFalse($transaction->authorized());
-        $this->assertSame(Transaction::TYPE_CHARGE, $transaction->type);
+        $this->assertSame(Transaction::TYPE_CHECKOUT, $transaction->type);
         $this->assertSame(3000, $transaction->amount);
     }
 
