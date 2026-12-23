@@ -130,6 +130,7 @@ abstract class TestCase extends Orchestra
         $app['config']->set('cashier-fiuu.secret_key', 'top-secret-key');
         $app['config']->set('cashier-fiuu.currency', 'MYR');
         $app['config']->set('cashier-fiuu.currency_locale', 'en_MY');
+        $app['config']->set('cashier-fiuu.requery_pause', 0);
     }
 
     protected function createUser(array $attributes = []): User

@@ -8,6 +8,7 @@ use Illuminate\Database\Eloquent\Builder;
 use OcGlobalTech\CashierFiuu\Cashier;
 use OcGlobalTech\CashierFiuu\Events\PaymentUnresolved;
 use OcGlobalTech\CashierFiuu\Exceptions\FiuuRequestFailed;
+use OcGlobalTech\CashierFiuu\Fiuu;
 use OcGlobalTech\CashierFiuu\PaymentMethod;
 use OcGlobalTech\CashierFiuu\Subscription;
 use OcGlobalTech\CashierFiuu\Transaction;
@@ -26,9 +27,20 @@ class ChargeRenewalsCommand extends Command
 
     protected $description = 'Charge Fiuu subscriptions that are due and reconcile pending charges';
 
+    /** Whether Fiuu refuses further lookups for now. */
+    protected bool $blocked = false;
+
     public function handle(): int
     {
-        $this->reconcilePending();
+        $this->blocked = false;
+
+        app(Fiuu::class)->pauseBetweenLookups((float) config('cashier-fiuu.requery_pause', 5));
+
+        try {
+            $this->reconcilePending();
+        } finally {
+            app(Fiuu::class)->pauseBetweenLookups(0);
+        }
 
         $charged = $this->chargeDue();
 
@@ -111,7 +123,7 @@ class ChargeRenewalsCommand extends Command
             // One already awaiting Fiuu would only use up the limit.
             ->whereDoesntHave('transactions', fn ($query) => $query
                 ->where('type', Transaction::TYPE_RECURRING)
-                ->pending())
+                ->undecided())
             ->orderBy('next_billing_at')
             ->limit((int) $this->option('limit'))
             ->get()
@@ -155,10 +167,14 @@ class ChargeRenewalsCommand extends Command
             ->limit((int) $this->option('limit'))
             ->get()
             ->each(function (Transaction $transaction) {
+                if ($this->blocked) {
+                    return false;
+                }
+
                 if (! $this->reconcile($transaction) || $this->claimed($transaction)) {
                     $transaction->newQuery()->whereKey($transaction->getKey())->touch();
 
-                    return;
+                    return null;
                 }
 
                 // A listener that throws must not stop everyone else's renewal.
@@ -167,6 +183,8 @@ class ChargeRenewalsCommand extends Command
                 } catch (Throwable $e) {
                     $this->error("Writing off order {$transaction->order_id} failed: {$e->getMessage()}");
                 }
+
+                return null;
             });
     }
 
@@ -203,8 +221,19 @@ class ChargeRenewalsCommand extends Command
         try {
             $refund->refundStatus();
         } catch (Throwable $e) {
+            $this->noteBlock($e);
+
             $this->error("Refund status of {$refund->order_id} failed: {$e->getMessage()}");
         }
+    }
+
+    /**
+     * Asking on while Fiuu refuses to answer would only prolong it, so the
+     * rest waits for the next run.
+     */
+    protected function noteBlock(Throwable $e): void
+    {
+        $this->blocked = $this->blocked || ($e instanceof FiuuRequestFailed && $e->getCode() === 429);
     }
 
     /**
@@ -226,12 +255,7 @@ class ChargeRenewalsCommand extends Command
         // cannot fill the batch on every run.
         foreach ([true, false] as $refunds) {
             (new $model)->newQuery()
-                ->where(fn (Builder $query) => $query->pending()->orWhere(
-                    // Recorded as failed, but Fiuu has said since that it was paid.
-                    fn (Builder $query) => $query->failed()
-                        ->whereNotNull('payload->claimed')
-                        ->where('created_at', '>=', $this->claimsExpire())
-                ))
+                ->undecided()
                 ->where('type', $refunds ? '=' : '!=', Transaction::TYPE_REFUND)
                 // Asked about above. In both passes, rows could take turns in
                 // such a way that some never reach the write-off.
@@ -241,11 +265,17 @@ class ChargeRenewalsCommand extends Command
                 ->limit((int) $this->option('limit'))
                 ->get()
                 ->each(function (Transaction $transaction) use ($refunds) {
+                    if ($this->blocked) {
+                        return false;
+                    }
+
                     $refunds ? $this->reconcileRefund($transaction) : $this->reconcile($transaction);
 
                     // Through the query: a settlement that failed half way may
                     // have left the model with changes that must not be saved.
                     $transaction->newQuery()->whereKey($transaction->getKey())->touch();
+
+                    return null;
                 });
         }
     }
@@ -258,6 +288,8 @@ class ChargeRenewalsCommand extends Command
         try {
             $transaction->reconcile();
         } catch (Throwable $e) {
+            $this->noteBlock($e);
+
             $this->error("Reconciling order {$transaction->order_id} failed: {$e->getMessage()}");
 
             // An answer that makes no sense counts: Fiuu may have no record of

@@ -269,8 +269,13 @@ second to `q_by_oid.php` when a card was saved and the first answer lacks it.
 **Ask Fiuu for the request limit on your account.** Its documentation allows 30
 `q_by_tid` and 10 `q_by_oid` requests a second in one place, and one query every
 5 seconds in another, and says it blocks IP addresses that ask too often. While
-you are blocked, payments stay pending. A smaller `--limit` on `cashier:renew`
-spreads renewals out.
+you are blocked, payments stay pending.
+
+`cashier:renew` therefore leaves `FIUU_REQUERY_PAUSE` seconds, 5 by default,
+between its lookups, and stops asking until its next run once Fiuu says it is
+blocked. It looks up before it charges, so 100 pending payments delay the
+renewals by over 8 minutes. Lower the pause only if Fiuu confirms a higher
+limit. Lookups for a notification are not held back.
 
 ### Scheduling renewals
 
@@ -282,7 +287,7 @@ use Illuminate\Support\Facades\Schedule;
 Schedule::command('cashier:renew')->hourly()->withoutOverlapping();
 ```
 
-The command charges every subscription that has fallen due and requeries any charge whose callback never arrived. A charge already awaiting Fiuu's answer locks its subscription, so overlapping runs cannot bill it twice, but `withoutOverlapping()` saves them from tripping over each other. Add `->onOneServer()` if more than one server runs the scheduler.
+The command charges every subscription that has fallen due and requeries any charge whose callback never arrived. A charge already awaiting Fiuu's answer locks its subscription, so overlapping runs cannot bill it twice, but keep `withoutOverlapping()`: a run can take long, and two at once ask Fiuu twice as often. Add `->onOneServer()` if more than one server runs the scheduler.
 
 ### Currency configuration
 
@@ -429,7 +434,7 @@ $user->deletePaymentMethod($id);   // only stop charging it here
 
 Without an argument the first and last remove the default card. When a customer asks you to remove their card, use `revokePaymentMethod()`: `deletePaymentMethod()` leaves the token valid at Fiuu.
 
-A removed card is taken off the customer and their subscriptions at once, whatever Fiuu answers. If Fiuu could not withdraw it, `cashier:renew` tries again once a day. Its row stays, marked as removed, so a payment made before the removal does not bring the card back when Fiuu confirms it. A card another customer has saved too is only withdrawn when the last of them removes it.
+A removed card is taken off the customer and their subscriptions at once, whatever Fiuu answers. Fiuu finds a card by the name, email and phone it was paid with, so Cashier asks Fiuu for those first, in case the customer's have changed. Fiuu enables that lookup and the deletion on request. If Fiuu could not withdraw it, `cashier:renew` tries again once a day. Its row stays, marked as removed, so a payment made before the removal does not bring the card back when Fiuu confirms it. A card another customer has saved too is only withdrawn when the last of them removes it.
 
 Removing the default card does not promote another one. Subscriptions then fail their next renewal and lapse after `FIUU_MAX_RETRIES`, unless you call `updateDefaultPaymentMethod()` or a new card is stored.
 
@@ -1167,6 +1172,9 @@ FIUU_SANDBOX_CARD_API_URL=
   attempt on the order, so a payment made with a second card is found.
 - A subscription canceled while its renewal is pending stays canceled when Fiuu
   confirms the charge. The period it paid for becomes the grace period.
+- `cashier:renew` waits `FIUU_REQUERY_PAUSE` seconds, 5 by default, between its
+  lookups, so a run can take many minutes. Schedule it `withoutOverlapping()`. Set
+  the pause to 0 in tests that run it without `Cashier::fake()`.
 - A renewal for a deleted customer is recorded as failed instead of charging the
   card the subscription still holds.
 - `charge()` on a subscription that has ended brings it back, with a new period

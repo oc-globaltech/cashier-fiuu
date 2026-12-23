@@ -122,6 +122,18 @@ class Transaction extends Model
         $query->where('status', static::STATUS_PENDING);
     }
 
+    /**
+     * Payments whose outcome only Fiuu can tell: the pending ones, and for 30
+     * days those recorded as failed that Fiuu has reported paid since.
+     */
+    public function scopeUndecided(Builder $query): void
+    {
+        $query->where(fn (Builder $query) => $query->where('status', static::STATUS_PENDING)
+            ->orWhere(fn (Builder $query) => $query->where('status', static::STATUS_FAILED)
+                ->whereNotNull('payload->claimed')
+                ->where('created_at', '>=', \Carbon\Carbon::now()->subDays(30))));
+    }
+
     public function scopePaid(Builder $query): void
     {
         $query->where('status', static::STATUS_PAID);

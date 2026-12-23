@@ -49,6 +49,9 @@ class CashierFake
 
         Http::fake($this->handlers());
 
+        // Nobody to spare, and it would slow the application's tests down.
+        config(['cashier-fiuu.requery_pause' => 0]);
+
         return $this;
     }
 

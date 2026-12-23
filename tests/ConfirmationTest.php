@@ -435,6 +435,29 @@ class ConfirmationTest extends TestCase
         $this->assertSame('tok_1', $transaction->owner->fiuu_token);
     }
 
+    public function test_a_renewal_fiuu_says_was_paid_after_all_is_not_charged_again(): void
+    {
+        $subscription = $this->paidSubscription();
+        $renewal = $this->pendingRenewal($subscription);
+        $this->notify($renewal, '11')->assertOk();
+
+        // Reported paid, but Fiuu does not answer when asked to confirm it.
+        Http::fake(['*' => Http::response('', 503)]);
+        $this->fiuuPosts('cashier.callback', $this->notice($renewal), null)->assertServerError();
+        $this->assertSame('77001', $renewal->refresh()->payload['claimed']);
+
+        $this->travel(5)->days();
+        $this->assertTrue($subscription->refresh()->dueForRenewal());
+        $this->artisan('cashier:renew');
+
+        $this->assertNull($subscription->renew());
+        Http::assertNotSent(fn ($request) => ! str_contains($request->url(), 'q_by_'));
+
+        // Not for ever: the payment may never have been made.
+        $this->travel(31)->days();
+        $this->assertFalse($subscription->hasPendingPayment());
+    }
+
     public function test_a_late_first_payment_or_one_the_customer_replaced_is_not_a_renewal(): void
     {
         Http::fake(['*' => Http::response([['status' => 'accepted', 'tranID' => 77001]])]);

@@ -238,6 +238,19 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Pause Between Lookups
+    |--------------------------------------------------------------------------
+    |
+    | Seconds the renewal command leaves between two questions to Fiuu, which
+    | blocks IP addresses that ask too often. Its documentation says one query
+    | every 5 seconds; lower this only if Fiuu confirms a higher limit.
+    |
+    */
+
+    'requery_pause' => env('FIUU_REQUERY_PAUSE', 5),
+
+    /*
+    |--------------------------------------------------------------------------
     | Dunning
     |--------------------------------------------------------------------------
     |

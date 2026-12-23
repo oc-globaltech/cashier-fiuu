@@ -85,11 +85,7 @@ class PaymentMethod extends Model
             $result = ['status' => false, 'error_desc' => 'Another customer still uses this card.'];
         } else {
             try {
-                $owner = $this->owner()->withoutGlobalScopes()->first();
-
-                $result = app(Fiuu::class)->deleteToken((string) $this->token(), $owner
-                    ? $owner->fiuuBuyerDetails()
-                    : ['id' => (string) $this->getAttribute($this->owner()->getForeignKeyName())]);
+                $result = $this->deleteAtFiuu();
             } catch (Throwable $e) {
                 report($e);
 
@@ -99,12 +95,50 @@ class PaymentMethod extends Model
 
         $row = $this->newQuery()->whereKey($this->getKey())->whereNotNull('revoked_at');
 
-        // TK05: Fiuu has no such token.
-        filter_var($result['status'] ?? false, FILTER_VALIDATE_BOOLEAN) || ($result['error_code'] ?? null) === 'TK05'
+        filter_var($result['status'] ?? false, FILTER_VALIDATE_BOOLEAN) || ($result['gone'] ?? false)
             ? $row->update(['withdrawn_at' => now()])
             : $row->touch();
 
         return $result;
+    }
+
+    /**
+     * Delete the token under the buyer details Fiuu stored with it.
+     *
+     * Fiuu matches a token by the name, email and phone it was paid with, which
+     * may not be the customer's any more.
+     *
+     * @return array<string, mixed>
+     */
+    protected function deleteAtFiuu(): array
+    {
+        $fiuu = app(Fiuu::class);
+        $token = (string) $this->token();
+
+        $stored = $fiuu->tokenDetails($token);
+
+        // TK05, record not found. Asked by the token alone, so it is gone. The
+        // same answer to a deletion may only mean that the buyer did not match.
+        if (($stored['error_code'] ?? null) === 'TK05') {
+            return ['gone' => true] + $stored;
+        }
+
+        $buyer = array_filter([
+            'name' => $stored['billing_name'] ?? null,
+            'email' => $stored['billing_email'] ?? null,
+            'mobile' => $stored['billing_mobile'] ?? null,
+        ]);
+
+        // Fiuu enables that question separately from the deletion.
+        if (! $buyer) {
+            $owner = $this->owner()->withoutGlobalScopes()->first();
+
+            $buyer = $owner
+                ? $owner->fiuuBuyerDetails()
+                : ['id' => (string) $this->getAttribute($this->owner()->getForeignKeyName())];
+        }
+
+        return $fiuu->deleteToken($token, $buyer);
     }
 
     public function __toString(): string

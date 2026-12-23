@@ -17,6 +17,50 @@ use OcGlobalTech\CashierFiuu\Exceptions\InvalidConfiguration;
  */
 class Fiuu
 {
+    /** Seconds to leave between two lookups. */
+    protected float $lookupPause = 0;
+
+    protected ?float $lastLookup = null;
+
+    /**
+     * Leave this many seconds between lookups from now on, for a batch of them.
+     *
+     * A webhook must not wait like this: Fiuu is waiting for its answer.
+     *
+     * ponytail: counts this process only. Share the time through the cache if
+     * webhooks and the renewal command together still ask too often.
+     */
+    public function pauseBetweenLookups(float $seconds): void
+    {
+        $this->lookupPause = max(0, $seconds);
+    }
+
+    /**
+     * Ask Fiuu about a payment or a refund.
+     *
+     * @param  array<string, mixed>  $fields
+     * @return array<string, mixed>
+     */
+    protected function lookup(string $path, array $fields): array
+    {
+        if ($this->lookupPause && $this->lastLookup !== null) {
+            usleep((int) (max(0, $this->lastLookup + $this->lookupPause - hrtime(true) / 1e9) * 1e6));
+        }
+
+        $this->lastLookup = hrtime(true) / 1e9;
+
+        // Short, as Fiuu may be waiting for its notification to be answered.
+        $response = Http::asForm()->timeout(10)->post($this->apiUrl().$path, $fields);
+
+        // Fiuu documents the text of this error (Q99) but not its format. It is
+        // no answer, and must not be read as Fiuu not knowing the payment.
+        if (stripos($response->body(), 'massive connection') !== false) {
+            throw FiuuRequestFailed::status(429, $response->body());
+        }
+
+        return $this->decode($response);
+    }
+
     /**
      * Send a recurring (merchant initiated) charge for each of the given charges.
      *
@@ -176,8 +220,7 @@ class Fiuu
      */
     public function requery(string $transactionId, string $amount): array
     {
-        // Asked while Fiuu waits for its notification to be answered.
-        $response = Http::asForm()->timeout(10)->post($this->apiUrl().'/RMS/q_by_tid.php', [
+        return $this->lookup('/RMS/q_by_tid.php', [
             'amount' => $amount,
             'txID' => $transactionId,
             'domain' => $this->merchantId(),
@@ -185,8 +228,6 @@ class Fiuu
             'type' => 2,
             'req4token' => 1,
         ]);
-
-        return $this->decode($response);
     }
 
     /**
@@ -199,7 +240,7 @@ class Fiuu
      */
     public function queryByOrderId(string $orderId, string $amount): array
     {
-        $response = Http::asForm()->post($this->apiUrl().'/RMS/query/q_by_oid.php', [
+        return $this->lookup('/RMS/query/q_by_oid.php', [
             'amount' => $amount,
             'oID' => $orderId,
             'domain' => $this->merchantId(),
@@ -207,8 +248,6 @@ class Fiuu
             'type' => 2,
             'req4token' => 1,
         ]);
-
-        return $this->decode($response);
     }
 
     /**
@@ -313,13 +352,11 @@ class Fiuu
      */
     public function refundStatus(string $reference): array
     {
-        $response = Http::asForm()->post($this->apiUrl().'/RMS/API/refundAPI/q_by_refID.php', [
+        return $this->lookup('/RMS/API/refundAPI/q_by_refID.php', [
             'RefID' => $reference,
             'MerchantID' => $this->merchantId(),
             'Signature' => md5($reference.$this->merchantId().$this->verifyKey()),
         ]);
-
-        return $this->decode($response);
     }
 
     /**

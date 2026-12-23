@@ -251,13 +251,14 @@ class Subscription extends Model
      * Determine if a renewal is currently awaiting a result from Fiuu.
      *
      * This pending transaction is also what stops the renewal command from
-     * charging the same subscription twice while Fiuu is still deciding.
+     * charging the same subscription twice while Fiuu is still deciding. So
+     * does one recorded as failed that Fiuu reported paid, until it confirms.
      */
     public function hasPendingPayment(): bool
     {
         return $this->transactions()
             ->where('type', Transaction::TYPE_RECURRING)
-            ->pending()
+            ->undecided()
             ->exists();
     }
 

@@ -210,6 +210,38 @@ class PaymentMethodTest extends TestCase
     }
 
     /**
+     * Fiuu matches a card by the buyer details it was paid with.
+     */
+    public function test_a_card_is_withdrawn_with_the_details_fiuu_stored(): void
+    {
+        $stored = ['status' => true, 'billing_name' => 'Old Name', 'billing_email' => 'old@example.com', 'billing_mobile' => '0100000000'];
+        $deleted = ['status' => 'false', 'error_code' => 'TK05'];
+        Http::fake(function ($request) use (&$stored, &$deleted) {
+            return Http::response($request['action'] === 'GET_TOKEN_DETAILS' ? $stored : $deleted);
+        });
+
+        $user = $this->createUser();
+        $this->payWith($user, 'tok_a');
+        $user->revokePaymentMethod();
+
+        Http::assertSent(fn ($request) => $request['action'] === 'DELETE_TOKEN'
+            && $request['billing_name'] === 'Old Name' && $request['billing_email'] === 'old@example.com'
+            && $request['billing_mobile'] === '0100000000' && $request['custID'] === '');
+
+        // Fiuu has the card, so "not found" means that it did not match.
+        $this->assertNull(PaymentMethod::sole()->withdrawn_at);
+
+        // Not every account may ask for the details: the customer's have to do.
+        $stored = ['status' => false, 'error_code' => 'TK08'];
+        $deleted = ['status' => true];
+        $this->travel(2)->days();
+        $this->artisan('cashier:renew')->assertSuccessful();
+
+        Http::assertSent(fn ($request) => $request['action'] === 'DELETE_TOKEN' && $request['billing_email'] === 'ali@example.com');
+        $this->assertNotNull(PaymentMethod::sole()->withdrawn_at);
+    }
+
+    /**
      * Withdrawing it would stop the other customer's renewals.
      */
     public function test_a_card_two_customers_share_is_only_withdrawn_for_the_last_one(): void
@@ -227,7 +259,7 @@ class PaymentMethodTest extends TestCase
         $this->assertSame('tok_family', $second->fresh()->fiuu_token);
 
         $second->revokePaymentMethod();
-        Http::assertSentCount(1);
+        $this->assertCount(1, Http::recorded(fn ($request) => $request['action'] === 'DELETE_TOKEN'));
     }
 
     public function test_a_payment_from_before_the_removal_does_not_bring_the_card_back(): void
