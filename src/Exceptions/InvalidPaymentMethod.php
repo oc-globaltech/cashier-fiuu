@@ -6,6 +6,11 @@ use Exception;
 
 class InvalidPaymentMethod extends Exception
 {
+    public static function notOwned($owner): static
+    {
+        return new static('This card is not one of the saved cards of the '.class_basename($owner).'.');
+    }
+
     public static function notFound($owner): static
     {
         return new static(

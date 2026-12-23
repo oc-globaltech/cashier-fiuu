@@ -6,6 +6,7 @@ use Illuminate\Console\Command;
 use Illuminate\Console\Scheduling\Schedule;
 use OcGlobalTech\CashierFiuu\Cashier;
 use OcGlobalTech\CashierFiuu\Fiuu;
+use OcGlobalTech\CashierFiuu\PaymentMethod;
 use Throwable;
 
 /**
@@ -167,7 +168,7 @@ class CheckCommand extends Command
     {
         $models = $this->option('without-renewals')
             ? [Cashier::$transactionModel]
-            : [Cashier::$transactionModel, Cashier::$subscriptionModel];
+            : [Cashier::$transactionModel, Cashier::$subscriptionModel, PaymentMethod::class];
 
         foreach ($models as $model) {
             $table = (new $model)->getTable();

@@ -47,6 +47,9 @@ class Transaction extends Model
 
     protected $guarded = [];
 
+    /** Rows from 1.x hold a card token in here. */
+    protected $hidden = ['payload'];
+
     protected $casts = [
         'amount' => 'integer',
         'refunded_amount' => 'integer',
@@ -824,6 +827,12 @@ class Transaction extends Model
         }
 
         $owner = $this->owner;
+
+        // Paid before the customer had the card removed, and reported after.
+        if ($owner && method_exists($owner, 'revokedPaymentMethodSince')
+            && $owner->revokedPaymentMethodSince((string) $card['token'], $this->created_at)) {
+            return;
+        }
 
         if ($owner && method_exists($owner, 'updateDefaultPaymentMethodFromExtraP')) {
             $owner->updateDefaultPaymentMethodFromExtraP($card);

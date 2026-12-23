@@ -37,6 +37,8 @@ class Subscription extends Model
 
     protected $guarded = [];
 
+    protected $hidden = ['fiuu_token'];
+
     protected $casts = [
         'amount' => 'integer',
         'interval_count' => 'integer',

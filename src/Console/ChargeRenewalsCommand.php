@@ -8,6 +8,7 @@ use Illuminate\Database\Eloquent\Builder;
 use OcGlobalTech\CashierFiuu\Cashier;
 use OcGlobalTech\CashierFiuu\Events\PaymentUnresolved;
 use OcGlobalTech\CashierFiuu\Exceptions\FiuuRequestFailed;
+use OcGlobalTech\CashierFiuu\PaymentMethod;
 use OcGlobalTech\CashierFiuu\Subscription;
 use OcGlobalTech\CashierFiuu\Transaction;
 use Throwable;
@@ -33,6 +34,8 @@ class ChargeRenewalsCommand extends Command
 
         $this->info("Charged {$charged} subscription(s).");
 
+        $this->withdrawRevokedCards();
+
         if ($unresolved = $this->reportUnresolved()) {
             $this->error("{$unresolved} charge(s) have had no answer from Fiuu and need looking into.");
 
@@ -40,6 +43,24 @@ class ChargeRenewalsCommand extends Command
         }
 
         return self::SUCCESS;
+    }
+
+    /**
+     * Withdraw the cards Fiuu could not be asked to forget, once a day each.
+     */
+    protected function withdrawRevokedCards(): void
+    {
+        try {
+            PaymentMethod::query()
+                ->whereNotNull('revoked_at')
+                ->where('updated_at', '<=', Carbon::now()->subDay())
+                ->oldest('updated_at')
+                ->limit((int) $this->option('limit'))
+                ->get()
+                ->each(fn (PaymentMethod $method) => $method->withdraw());
+        } catch (Throwable $e) {
+            $this->error("Withdrawing removed cards failed: {$e->getMessage()}");
+        }
     }
 
     /**

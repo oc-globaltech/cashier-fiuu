@@ -93,7 +93,7 @@ parameters:
 		-
 			message: '#^Unsafe usage of new static\(\)\.$#'
 			identifier: new.static
-			count: 1
+			count: 2
 			path: src/Exceptions/InvalidPaymentMethod.php
 
 		-
@@ -139,20 +139,20 @@ parameters:
 			path: src/Payment.php
 
 		-
-			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$fiuu_card_brand\.$#'
-			identifier: property.notFound
-			count: 1
-			path: src/PaymentMethod.php
-
-		-
-			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$fiuu_card_last_four\.$#'
-			identifier: property.notFound
-			count: 1
-			path: src/PaymentMethod.php
-
-		-
 			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$fiuu_token\.$#'
 			identifier: property.notFound
+			count: 1
+			path: src/PaymentMethod.php
+
+		-
+			message: '#^Call to an undefined method Illuminate\\Database\\Eloquent\\Model\:\:fiuuBuyerDetails\(\)\.$#'
+			identifier: method.notFound
+			count: 1
+			path: src/PaymentMethod.php
+
+		-
+			message: '#^Call to an undefined method Illuminate\\Database\\Eloquent\\Model\:\:revokePaymentMethod\(\)\.$#'
+			identifier: method.notFound
 			count: 1
 			path: src/PaymentMethod.php
 
@@ -319,9 +319,21 @@ parameters:
 			path: tests/TestCase.php
 
 		-
+			message: '#^Access to an undefined property OcGlobalTech\\CashierFiuu\\Tests\\User\:\:\$fiuu_card_brand\.$#'
+			identifier: property.notFound
+			count: 1
+			path: tests/TestCase.php
+
+		-
+			message: '#^Access to an undefined property OcGlobalTech\\CashierFiuu\\Tests\\User\:\:\$fiuu_card_last_four\.$#'
+			identifier: property.notFound
+			count: 1
+			path: tests/TestCase.php
+
+		-
 			message: '#^Access to an undefined property OcGlobalTech\\CashierFiuu\\Tests\\User\:\:\$fiuu_token\.$#'
 			identifier: property.notFound
-			count: 7
+			count: 8
 			path: tests/TestCase.php
 
 		-
@@ -355,8 +367,20 @@ parameters:
 			path: tests/TestCase.php
 
 		-
+			message: '#^Method OcGlobalTech\\CashierFiuu\\Tests\\User\:\:paymentMethods\(\) should return Illuminate\\Support\\Collection\<int, OcGlobalTech\\CashierFiuu\\PaymentMethod\> but returns Illuminate\\Support\\Collection\<int, Illuminate\\Database\\Eloquent\\Model\>\.$#'
+			identifier: return.type
+			count: 1
+			path: tests/TestCase.php
+
+		-
 			message: '#^Method OcGlobalTech\\CashierFiuu\\Tests\\User\:\:subscription\(\) should return OcGlobalTech\\CashierFiuu\\Subscription\|null but returns Illuminate\\Database\\Eloquent\\Model\|null\.$#'
 			identifier: return.type
+			count: 1
+			path: tests/TestCase.php
+
+		-
+			message: '#^Parameter \#1 \$callback of method Illuminate\\Support\\Collection\<int,Illuminate\\Database\\Eloquent\\Model\>\:\:each\(\) expects callable\(Illuminate\\Database\\Eloquent\\Model, int\)\: mixed, Closure\(OcGlobalTech\\CashierFiuu\\PaymentMethod\)\: OcGlobalTech\\CashierFiuu\\PaymentMethod given\.$#'
+			identifier: argument.type
 			count: 1
 			path: tests/TestCase.php
 
