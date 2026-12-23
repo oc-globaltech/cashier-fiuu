@@ -122,11 +122,11 @@ points at the wrong portal; the check says which way to flip it.
 
 ### Versioning
 
-Cashier Fiuu follows semantic versioning. Releases are tagged `v1.3.2`, and each minor line keeps its own branch for maintenance:
+Cashier Fiuu follows semantic versioning. Releases are tagged `v2.0.0`, and each minor line keeps its own branch for maintenance:
 
 | Branch | Latest release | Laravel |
 | ------ | -------------- | ------- |
-| `2.0`  | not released   | 10 - 13 |
+| `2.0`  | `v2.0.0`       | 10 - 13 |
 | `1.4`  | not released   | 10 - 13 |
 | `1.3`  | `v1.3.2`       | 10 - 13 |
 | `1.2`  | `v1.2.0`       | 10 - 13 |
@@ -438,6 +438,13 @@ $user->deletePaymentMethod($id);   // only stop charging it here
 Without an argument the first and last remove the default card. When a customer asks you to remove their card, use `revokePaymentMethod()`: `deletePaymentMethod()` leaves the token valid at Fiuu.
 
 A removed card is taken off the customer and their subscriptions at once, whatever Fiuu answers. Fiuu finds a card by the name, email and phone it was paid with, so Cashier asks Fiuu for those first, in case the customer's have changed. Fiuu enables that lookup and the deletion on request. If Fiuu could not withdraw it, `cashier:renew` tries again once a day. Its row stays, marked as removed, so a payment made before the removal does not bring the card back when Fiuu confirms it. A card another customer has saved too is only withdrawn when the last of them removes it.
+
+**Remove a customer's cards before you delete the customer.** Nothing does it for you, and the cards would stay valid at Fiuu:
+
+```php
+$user->paymentMethods()->each->delete();
+$user->delete();
+```
 
 Removing the default card does not promote another one. Subscriptions then fail their next renewal and lapse after `FIUU_MAX_RETRIES`, unless you call `updateDefaultPaymentMethod()` or a new card is stored.
 
@@ -764,7 +771,7 @@ $transaction->capture(3000);    // or less; never more
 $transaction->void();           // release it instead
 ```
 
-A hold is captured once. If Fiuu's answer never arrives, call `capture()` again: it asks Fiuu whether the money was taken before it sends anything. `capture()` and `void()` throw `FiuuRequestFailed` once the money is no longer held.
+A hold is captured once. If Fiuu's answer never arrives, call `capture()` again: it asks Fiuu whether the money was taken before it sends anything. After a lost answer to a **partial** capture it may throw instead, because Fiuu does not document what the hold looks like then. Look it up in the merchant portal, and record what you find: `$transaction->update(['payload' => null])` if nothing was taken, so that you can capture again, or `$transaction->update(['type' => 'checkout', 'amount' => 3000, 'payload' => null])` if it was. `capture()` and `void()` throw `FiuuRequestFailed` once the money is no longer held.
 
 Capturing turns the row into an ordinary `checkout` payment, for the amount actually taken. `authorized()` tells the two apart, and `void()` also works on a payment you want to cancel outright — Fiuu allows that only on the day it was made, and it is a refund after that. A voided payment stays `paid`: the reversal is recorded in `$transaction->refunds`, already `paid`, for the whole amount. Once any of it was refunded, or a refund is pending, `void()` throws: a reversal names no amount, so refund the rest instead. If Fiuu's answer never arrives, the reversal stays pending with the money reserved until you call `void()` again. A voided hold becomes `failed`.
 
@@ -1141,6 +1148,10 @@ FIUU_SANDBOX_CARD_API_URL=
   a customer cannot list or remove a card. See [Payment methods](#payment-methods).
 - `PaymentMethod` is a model. `owner()` is its relation, so use `$method->owner`,
   and `toArray()` returns `id`, `brand` and `last_four`, without the token.
+  `new PaymentMethod($user)` no longer works: use `$user->defaultPaymentMethod()`.
+- `revokePaymentMethod()` and `deletePaymentMethod()` take the card to remove. If
+  you override one without that parameter, it removes the default card instead.
+- `syncSubscriptionTokens()` is gone. `updateDefaultPaymentMethod()` does its work.
 - The card token is hidden from the JSON of customers and subscriptions, and
   `payload` from that of transactions.
 - `revokePaymentMethod()` removes the card here even if Fiuu cannot be reached,
@@ -1160,7 +1171,10 @@ FIUU_SANDBOX_CARD_API_URL=
 - A failure reported for a paid payment fires `FailureReportedAfterPaid`. It
   used to be ignored. The payment still stays paid.
 - If you extended `WebhookController` and overrode `apply()` or `extraP()`,
-  that work is now `Transaction::applyNotification()`.
+  that work is now `Transaction::applyNotification()`. An override of
+  `transaction()` must accept `mixed`, and `respond()` lost its `$status`. An
+  override of `ChargeRenewalsCommand::reconcile()` must return `bool`.
+- A `capture()` of part of a hold is not sent again when Fiuu's answer was lost.
 - The config key is `cashier-fiuu`, so the package can run beside
   `laravel/cashier`. Rename `config/cashier.php` to `config/cashier-fiuu.php`
   and change `config('cashier.…')` to `config('cashier-fiuu.…')`. Route names

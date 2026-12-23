@@ -221,15 +221,16 @@ class ChargeRenewalsCommand extends Command
     {
         $fresh = $transaction->fresh();
 
-        return isset($fresh?->payload['claimed']) && $fresh->created_at?->gte($this->claimsExpire());
+        return (isset($fresh?->payload['claimed']) || isset($fresh?->payload['awaiting'])) && $fresh->created_at?->gte($this->claimsExpire());
     }
 
     protected function abandoned(Builder $query): void
     {
         $query->whereNotIn('type', [Transaction::TYPE_REFUND, Transaction::TYPE_RECURRING, Transaction::TYPE_CHARGE])
             ->whereNull('fiuu_id')
-            // Fiuu says somebody paid, so its silence later proves nothing.
-            ->where(fn (Builder $query) => $query->whereNull('payload->claimed')
+            // Fiuu says somebody paid or still may, so silence proves nothing.
+            ->where(fn (Builder $query) => $query
+                ->where(fn (Builder $query) => $query->whereNull('payload->claimed')->whereNull('payload->awaiting'))
                 ->orWhere('created_at', '<', $this->claimsExpire()))
             ->where('created_at', '<=', Carbon::now()->subMinutes((int) config('cashier-fiuu.abandon_after', 1440)));
     }

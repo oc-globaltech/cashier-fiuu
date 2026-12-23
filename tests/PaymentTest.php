@@ -82,6 +82,20 @@ class PaymentTest extends TestCase
         $this->assertTrue($hold->refresh()->paid());
     }
 
+    public function test_a_copy_from_before_the_hold_cannot_release_captured_money(): void
+    {
+        $this->fiuu(fn () => Http::response(['StatCode' => '00']));
+        $hold = $this->transaction();
+        $hold->update(['status' => Transaction::STATUS_PENDING]);
+        $outdated = Transaction::find($hold->id);
+        $hold->update(['status' => Transaction::STATUS_PAID]);
+
+        $hold->capture();
+        $this->assertRefused(fn () => $outdated->void());
+
+        $this->assertSame(['capture 50.00'], $this->sent);
+    }
+
     public function test_only_held_money_within_the_amount_is_captured_or_released(): void
     {
         $this->fiuu(fn () => Http::response(['StatCode' => '00']));
@@ -134,15 +148,33 @@ class PaymentTest extends TestCase
         $hold = $this->transaction();
 
         try {
-            $hold->capture(2000);
+            $hold->capture();
         } catch (ConnectionException) {
         }
 
         $up = true;
         $hold->capture();
 
-        $this->assertSame(['capture 20.00', 'capture 20.00'], $this->sent);
-        $this->assertSame(2000, $hold->refresh()->amount);
+        $this->assertSame(['capture 50.00', 'capture 50.00'], $this->sent);
+        $this->assertFalse($hold->refresh()->authorized());
+    }
+
+    /**
+     * The hold may still read "authorized" after a part of it was taken.
+     */
+    public function test_a_partial_capture_is_not_sent_again_on_a_guess(): void
+    {
+        $this->fiuu(fn () => throw new ConnectionException('timed out'));
+        $hold = $this->transaction();
+
+        try {
+            $hold->capture(2000);
+        } catch (ConnectionException) {
+        }
+
+        $this->assertRefused(fn () => $hold->capture());
+        $this->assertRefused(fn () => $hold->capture(2000));
+        $this->assertSame(['capture 20.00'], $this->sent);
     }
 
     public function test_a_refused_capture_leaves_the_whole_hold_to_capture(): void

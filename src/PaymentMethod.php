@@ -64,7 +64,15 @@ class PaymentMethod extends Model
      */
     public function delete(): bool
     {
-        $this->owner->revokePaymentMethod($this);
+        $owner = $this->owner ?? $this->owner()->withoutGlobalScopes()->first();
+
+        if ($owner) {
+            $owner->revokePaymentMethod($this);
+        } else {
+            // The customer was deleted, and their card stayed behind.
+            $this->forceFill(['revoked_at' => now()])->save();
+            $this->withdraw();
+        }
 
         return true;
     }

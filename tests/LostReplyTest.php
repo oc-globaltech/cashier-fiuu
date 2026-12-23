@@ -196,4 +196,44 @@ class LostReplyTest extends TestCase
         $this->assertCount(50, array_unique($ids));
         $this->assertSame(32, max(array_map('strlen', $ids)));
     }
+
+    /**
+     * A cash slip or a bank approval can take days.
+     */
+    public function test_an_order_fiuu_still_waits_for_is_not_written_off(): void
+    {
+        $order = $this->createUser()->newSubscription('default', 'pro')->price(2900)->monthly()->checkout()->transaction();
+        $code = '22';
+        Http::fake(function ($request) use (&$code, $order) {
+            $answer = ['StatCode' => $code, 'TranID' => '77001', 'Amount' => '29.00', 'Domain' => 'ACME', 'OrderID' => $order->order_id, 'Currency' => 'MYR'];
+
+            return Http::response($answer + ['VrfKey' => md5('29.00top-secret-keyACME'.$order->order_id.$code)]);
+        });
+
+        foreach ([2, 20] as $days) {
+            $this->travel($days)->days();
+            $this->artisan('cashier:renew')->assertSuccessful();
+            $this->assertTrue($order->refresh()->pending());
+        }
+
+        // Asked by order ID, as the customer may have paid another way.
+        Http::assertNotSent(fn ($request) => str_contains($request->url(), 'q_by_tid'));
+
+        $code = '00';
+        $this->artisan('cashier:renew')->assertSuccessful();
+        $this->assertTrue($order->refresh()->paid());
+        $this->assertTrue($order->subscription->active());
+    }
+
+    public function test_an_order_fiuu_waits_for_is_given_up_after_thirty_days(): void
+    {
+        $order = $this->createUser()->checkout(2900)->transaction();
+        $order->forceFill(['payload' => ['awaiting' => '77001']])->save();
+        Http::fake(['*' => Http::response(['error' => 'nothing'])]);
+
+        $this->travel(31)->days();
+        $this->artisan('cashier:renew')->assertSuccessful();
+
+        $this->assertTrue($order->refresh()->failed());
+    }
 }

@@ -100,7 +100,7 @@ trait ManagesPaymentMethods
     {
         $method = $this->ownPaymentMethod($method);
 
-        $this->makeDefault($method->token(), $method->brand(), $method->lastFour());
+        $this->cardQuery(fn () => $this->makeDefault($method->token(), $method->brand(), $method->lastFour()));
 
         return $method;
     }

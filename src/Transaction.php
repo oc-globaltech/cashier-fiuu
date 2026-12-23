@@ -7,6 +7,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Arr;
 use OcGlobalTech\CashierFiuu\Exceptions\FiuuRequestFailed;
 
@@ -46,7 +47,7 @@ class Transaction extends Model
     const VOIDED = 'Voided.';
 
     /** What the package writes into payload for itself. Never taken from a sender. */
-    const MARKERS = ['swap_from', 'revive', 'reversal', 'claimed', 'uncounted', 'capturing'];
+    const MARKERS = ['swap_from', 'revive', 'reversal', 'claimed', 'uncounted', 'capturing', 'awaiting'];
 
     protected $guarded = [];
 
@@ -566,15 +567,19 @@ class Transaction extends Model
      * Remember, or with null forget, the payment Fiuu says was made for this
      * order while it is not settled. Such a row is not written off, and is asked
      * about by that ID, even if it was recorded as failed.
+     *
+     * With 'awaiting' it is one Fiuu has not finished with, such as a cash slip.
+     * That is not written off either, but asked about by order ID as before, as
+     * the customer may still pay another way.
      */
-    protected function claim(?string $transactionId): void
+    protected function claim(?string $transactionId, string $marker = 'claimed'): void
     {
-        $this->getConnection()->transaction(function () use ($transactionId) {
+        $this->getConnection()->transaction(function () use ($transactionId, $marker) {
             $fresh = $this->newQuery()->lockForUpdate()->find($this->getKey());
 
-            if ($fresh && ! $fresh->paid() && ($fresh->payload['claimed'] ?? null) !== $transactionId) {
+            if ($fresh && ! $fresh->paid() && ($fresh->payload[$marker] ?? null) !== $transactionId) {
                 $fresh->forceFill(['payload' => array_filter(
-                    ['claimed' => $transactionId] + ($fresh->payload ?? []),
+                    [$marker => $transactionId] + ($fresh->payload ?? []),
                     fn ($value) => $value !== null
                 ) ?: null])->save();
             }
@@ -709,6 +714,13 @@ class Transaction extends Model
                 if ($state !== 'authorized') {
                     throw FiuuRequestFailed::unverifiable((string) $this->order_id);
                 }
+
+                // Fiuu gives a partial capture an ID of its own and does not say
+                // what the hold looks like afterwards. All of it is safe to send
+                // again: Fiuu refuses to capture more than is left.
+                if ($amount < $this->amount) {
+                    throw new FiuuRequestFailed("Fiuu does not say whether {$amount} of order {$this->order_id} was captured. Look it up in the merchant portal.");
+                }
             }
 
             $result = $fiuu->capture((string) $this->fiuu_id, $fiuu->formatAmount($amount));
@@ -789,7 +801,8 @@ class Transaction extends Model
             throw new FiuuRequestFailed('Cannot void a transaction that Fiuu never assigned an ID.');
         }
 
-        if ($this->authorized() && $this->paid()) {
+        // Confirmed since this copy was read, it is a hold too, or was captured.
+        if ($this->authorized() && ($this->paid() || $this->fresh()?->paid())) {
             return $this->whileHeld(function () {
                 $result = app(Fiuu::class)->reverse((string) $this->fiuu_id);
 
@@ -1113,6 +1126,19 @@ class Transaction extends Model
             return;
         }
 
+        try {
+            $this->saveToken($card);
+        } catch (QueryException $e) {
+            // Its message spells out the token, and ends up in the log.
+            throw new \RuntimeException("The card of order {$this->order_id} could not be stored (SQLSTATE {$e->getCode()}).");
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $card
+     */
+    protected function saveToken(#[\SensitiveParameter] array $card): void
+    {
         $this->getConnection()->transaction(function () use ($card) {
             $owner = $this->lockedOwner();
 
@@ -1251,6 +1277,8 @@ class Transaction extends Model
             $this->claim(null);
         } elseif (($result['StatCode'] ?? null) === '00' && ! empty($result['TranID'])) {
             $this->claim((string) $result['TranID']);
+        } elseif (! empty($result['TranID']) && $this->pending()) {
+            $this->claim((string) $result['TranID'], 'awaiting');
         }
 
         if (! $settled) {
