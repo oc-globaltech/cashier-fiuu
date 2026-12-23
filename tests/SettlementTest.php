@@ -569,6 +569,10 @@ class SettlementTest extends TestCase
         $this->artisan('cashier:renew')->assertSuccessful();
         $this->assertTrue($payment->refresh()->pending());
 
+        $status = 429;
+        $this->artisan('cashier:renew')->assertSuccessful();
+        $this->assertTrue($payment->refresh()->pending());
+
         $status = 200;
         $this->artisan('cashier:renew')->assertSuccessful();
         $this->assertTrue($payment->refresh()->failed());

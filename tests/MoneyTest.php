@@ -96,6 +96,32 @@ class MoneyTest extends TestCase
         Event::assertNotDispatched(PaymentPaidLate::class);
     }
 
+    /**
+     * Nobody could edit this one, so Fiuu did take money: failing the renewal
+     * would charge the customer again the next day.
+     */
+    public function test_a_renewal_of_the_wrong_amount_is_held_not_charged_again(): void
+    {
+        Event::fake([PaymentMismatched::class]);
+        Http::fake(['*Recurring*' => Http::response([['status' => 'accepted', 'tranID' => 77001]]), '*' => Http::response('', 503)]);
+
+        $user = $this->createUser(['fiuu_token' => 'tok_1']);
+        $subscription = $user->newSubscription('default', 'pro')->price(2900)->monthly()->add();
+        $renewal = $subscription->latestTransaction();
+
+        $this->notify($renewal, ['amount' => '30.00'], 'verify')->assertOk();
+        $this->notify($renewal, ['amount' => '30.00'], 'verify')->assertOk();
+        $this->travel(2)->days();
+        $this->artisan('cashier:renew')->assertSuccessful();
+
+        $this->assertTrue($renewal->refresh()->pending());
+        $this->assertCount(1, Http::recorded(fn (Request $request) => str_contains($request->url(), 'Recurring')));
+        Event::assertDispatchedTimes(PaymentMismatched::class, 1);
+
+        $renewal->settle('paid');
+        $this->assertTrue($user->fresh()->subscribed());
+    }
+
     public function test_the_same_money_written_another_way_is_accepted(): void
     {
         foreach ([['amount' => '1,234.50'], ['amount' => '1234.5', 'currency' => 'RM'], ['currency' => '']] as $i => $written) {
@@ -170,6 +196,12 @@ class MoneyTest extends TestCase
         $reply = fn () => Http::response(['error_code' => 'PR016', 'error_desc' => 'Duplicate RefID found']);
         $payment->refund();
         $this->assertTrue($payment->refunds()->sole()->pending());
+
+        // Any other refusal of the second try says nothing about the first.
+        $reply = fn () => Http::response(['error_code' => 'PR015', 'error_desc' => 'Server is busy']);
+        $payment->refund();
+        $this->assertTrue($payment->refunds()->sole()->pending());
+        $this->assertSame(0, $payment->refresh()->refundable());
 
         $reply = fn (Request $request) => Http::response($this->accepted($request));
         $payment->refund(5000);

@@ -284,10 +284,26 @@ class Transaction extends Model
     /**
      * Record money that does not match the order as a failed payment.
      *
+     * A charge against a stored card never passed through the customer's hands,
+     * so nobody edited it and Fiuu did take money. It stays pending: failing it
+     * would have the renewal command charge the customer again.
+     *
      * @param  array<string, mixed>  $payload
      */
     protected function rejectMismatch(array $payload, string $reason): bool
     {
+        if ($this->pending() && in_array($this->type, [static::TYPE_RECURRING, static::TYPE_CHARGE], true)) {
+            if ($this->error_description === $reason) {
+                return false;
+            }
+
+            $this->forceFill(['error_description' => $reason])->save();
+
+            Events\PaymentMismatched::dispatch($this, $payload);
+
+            return true;
+        }
+
         if ($this->failed()
             && $this->error_description === $reason
             && $this->fiuu_id === (string) ($payload['tranID'] ?? '')) {
@@ -510,16 +526,17 @@ class Transaction extends Model
             (string) $refund->order_id
         );
 
-        // Fiuu has this reference already: the reply to the first try was lost.
-        // How it ended is for refundStatus() to find out.
-        if (($result['error_code'] ?? null) === 'PR016') {
-            return $this->syncRefundedAmount();
-        }
-
         // Only '00' and '22' mean Fiuu took the refund; an error response
         // carries no Status at all, so this has to be a positive check. The
         // signature is checked too, because accepting this reserves money.
-        if (! in_array($result['Status'] ?? null, ['00', '22'], true) || ! $fiuu->verifyRefund($result)) {
+        $accepted = in_array($result['Status'] ?? null, ['00', '22'], true) && $fiuu->verifyRefund($result);
+
+        // Sent before without an answer, so Fiuu may be paying the first one
+        // whatever it says about this one: refundStatus() has to find out.
+        // PR016 says as much, that it has this reference already.
+        if (! $accepted && (! $refund->wasRecentlyCreated || ($result['error_code'] ?? null) === 'PR016')) {
+            $refund->forceFill(['error_description' => $result['error_desc'] ?? 'Fiuu refused the refund.'])->save();
+        } elseif (! $accepted) {
             $refund->markAsFailed($result, $result['error_desc'] ?? 'Fiuu refused the refund.');
         } else {
             $refund->forceFill(['fiuu_id' => $result['RefundID'] ?? null, 'payload' => $result])->save();
@@ -666,10 +683,11 @@ class Transaction extends Model
             ? $fiuu->queryByOrderId((string) $this->order_id, $amount)
             : $fiuu->requery((string) $transactionId, $amount);
 
-        // Signed, and about the payment that was asked for.
-        $matches = $byOrderId
-            ? (string) ($result['OrderID'] ?? '') === (string) $this->order_id
-            : (string) ($result['TranID'] ?? '') === (string) $transactionId;
+        // Signed, and about the payment that was asked for. The signature of a
+        // transaction ID lookup leaves the order ID out, so it is only checked
+        // when Fiuu sent one.
+        $matches = (string) ($result['OrderID'] ?? ($byOrderId ? '' : $this->order_id)) === (string) $this->order_id
+            && ($byOrderId || (string) ($result['TranID'] ?? '') === (string) $transactionId);
 
         if (! $matches || ! $fiuu->verifyRequery($result, $byOrderId)) {
             throw FiuuRequestFailed::unverifiable((string) $this->order_id);

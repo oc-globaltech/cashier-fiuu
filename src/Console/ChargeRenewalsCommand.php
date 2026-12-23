@@ -168,7 +168,8 @@ class ChargeRenewalsCommand extends Command
             // An answer that makes no sense counts: Fiuu may have no record of
             // the order. Being down does not, and neither does a listener that
             // threw, as Fiuu may just have said the payment was made.
-            return $e instanceof FiuuRequestFailed && $e->getCode() < 500;
+            return $e instanceof FiuuRequestFailed
+                && $e->getCode() < 500 && ! in_array($e->getCode(), [408, 429], true);
         }
 
         return true;

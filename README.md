@@ -825,6 +825,11 @@ the order asked for, the transaction becomes `failed`, nothing is delivered, and
 `$event->payload` says how much, so refund it through the merchant portal or
 settle it with the customer.
 
+A renewal or `charge()` cannot be edited by the customer, so a difference there
+means Fiuu took another amount than you asked for. It stays `pending`, which also
+holds back the next renewal, until you look into it and call
+`$transaction->settle('paid')` or `$transaction->settle('failed')`.
+
 `DuplicatePaymentReported` fires when an order already paid is paid again. The
 transaction keeps the first payment; `$event->payload['tranID']` is the second,
 which you will usually want to refund.
@@ -1041,8 +1046,8 @@ FIUU_SANDBOX_CARD_API_URL=
   `00`, `11` or `22` or whose `domain` is not your merchant ID. A notification
   for an unknown order is no longer acknowledged, so Fiuu sends it again.
 - `void()` throws `FiuuRequestFailed` while a refund of the payment is pending.
-- A payment whose amount or currency is not what the order asked for is recorded
-  as failed and fires `PaymentMismatched`. See
+- A payment whose amount or currency is not what the order asked for delivers
+  nothing and fires `PaymentMismatched`. See
   [Money that does not match](#money-that-does-not-match).
 - A second successful payment on a paid order fires `DuplicatePaymentReported`.
 - `refund()` throws `FiuuRequestFailed` for more than is left of the payment. If
