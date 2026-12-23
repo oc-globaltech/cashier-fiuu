@@ -3,6 +3,7 @@
 namespace OcGlobalTech\CashierFiuu\Tests;
 
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Http;
 use OcGlobalTech\CashierFiuu\Cashier;
 use OcGlobalTech\CashierFiuu\Events\PaymentSucceeded;
 use OcGlobalTech\CashierFiuu\Events\WebhookHandled;
@@ -54,7 +55,7 @@ class WebhookTest extends TestCase
         $this->assertTrue($subscription->incomplete());
         $this->assertFalse($user->subscribed());
 
-        $response = $this->post(route('cashier.notify'), $this->payload($transaction, [
+        $response = $this->fiuuPosts('cashier.notify', $this->payload($transaction, [
             'extraP' => json_encode([
                 'token' => 'TK_2710_8346660640224688',
                 'ccbrand' => 'Visa',
@@ -96,7 +97,7 @@ class WebhookTest extends TestCase
         $payload = $this->payload($transaction);
         $payload['amount'] = '1.00';
 
-        $response = $this->post(route('cashier.notify'), $payload);
+        $response = $this->fiuuPosts('cashier.notify', $payload);
 
         $response->assertForbidden();
         $response->assertDontSee(WebhookController::ACKNOWLEDGEMENT);
@@ -115,11 +116,11 @@ class WebhookTest extends TestCase
 
         $payload = $this->payload($transaction);
 
-        $this->post(route('cashier.notify'), $payload)->assertOk();
+        $this->fiuuPosts('cashier.notify', $payload)->assertOk();
 
         $firstBillingDate = $transaction->subscription->refresh()->next_billing_at;
 
-        $this->post(route('cashier.notify'), $payload)->assertOk();
+        $this->fiuuPosts('cashier.notify', $payload)->assertOk();
 
         $this->assertTrue(
             $firstBillingDate->equalTo($transaction->subscription->refresh()->next_billing_at),
@@ -153,7 +154,7 @@ class WebhookTest extends TestCase
             'currency' => 'MYR',
         ]);
 
-        $this->post(route('cashier.notify'), $this->payload($transaction, [
+        $this->fiuuPosts('cashier.notify', $this->payload($transaction, [
             'status' => '11',
             'error_code' => '51',
             'error_desc' => 'INSUFFICIENT FUNDS',
@@ -178,7 +179,7 @@ class WebhookTest extends TestCase
 
         // A repeat is the application's to recognise, so it is passed on too.
         foreach ([1, 2] as $attempt) {
-            $this->post(route('cashier.notify'), $payload)
+            $this->fiuuPosts('cashier.notify', $payload)
                 ->assertOk()->assertSee(WebhookController::ACKNOWLEDGEMENT);
         }
 
@@ -188,6 +189,7 @@ class WebhookTest extends TestCase
         Event::assertNotDispatched(WebhookHandled::class);
 
         // What the application's queued job calls later.
+        Http::fake(['*' => Http::response($this->confirmation($payload))]);
         $this->assertTrue($transaction->applyNotification($received[0][1]));
         $this->assertTrue($transaction->refresh()->paid());
     }
@@ -198,7 +200,7 @@ class WebhookTest extends TestCase
 
         $transaction = $this->createUser()->checkout(5000)->transaction();
 
-        $this->post(route('cashier.notify'), ['skey' => str_repeat('0', 32)] + $this->payload($transaction))
+        $this->fiuuPosts('cashier.notify', ['skey' => str_repeat('0', 32)] + $this->payload($transaction))
             ->assertForbidden();
     }
 
@@ -208,7 +210,7 @@ class WebhookTest extends TestCase
 
         $transaction = $this->createUser()->checkout(5000)->transaction();
 
-        $this->post(route('cashier.notify'), $this->payload($transaction))
+        $this->fiuuPosts('cashier.notify', $this->payload($transaction))
             ->assertServerError()->assertDontSee(WebhookController::ACKNOWLEDGEMENT);
     }
 
@@ -239,7 +241,7 @@ class WebhookTest extends TestCase
 
         $trialEndsAt = $transaction->subscription->trial_ends_at;
 
-        $this->post(route('cashier.notify'), $this->payload($transaction))->assertOk();
+        $this->fiuuPosts('cashier.notify', $this->payload($transaction))->assertOk();
 
         $subscription = $transaction->subscription->refresh();
 
@@ -259,25 +261,109 @@ class WebhookTest extends TestCase
 
         $this->assertSame($genuine['skey'], app(Fiuu::class)->notificationSkey($forged, 'secret'));
 
-        $this->post(route('cashier.notify'), $forged)->assertForbidden();
+        $this->fiuuPosts('cashier.notify', $forged)->assertForbidden();
         $this->assertTrue($transaction->refresh()->pending());
 
-        $this->post(route('cashier.notify'), ['domain' => 'acme', 'skey' => ''] + $genuine)->assertForbidden();
-        $this->post(route('cashier.notify'), $genuine)->assertOk();
+        $this->fiuuPosts('cashier.notify', ['domain' => 'acme', 'skey' => ''] + $genuine)->assertForbidden();
+        $this->fiuuPosts('cashier.notify', $genuine)->assertOk();
         $this->assertTrue($transaction->refresh()->paid());
     }
 
-    public function test_fields_in_the_query_string_are_ignored(): void
+    /**
+     * The customer's browser gets a signed copy of the notification, and the
+     * signature leaves the card out: they could post another card's token.
+     */
+    public function test_the_card_comes_from_fiuu_and_never_from_the_notification(): void
+    {
+        $transaction = $this->createUser()->checkout(2900)->transaction();
+        $payload = $this->payload($transaction, ['extraP' => '{"token":"tok_chosen"}']);
+
+        Http::fake(['*' => Http::response($this->confirmation($payload, ['token' => 'tok_real', 'cclast4' => '4242']))]);
+
+        $this->post(route('cashier.notify').'?extraP[token]=tok_chosen', $payload)->assertOk();
+
+        $this->assertTrue($transaction->refresh()->paid());
+        $this->assertSame('tok_real', $transaction->owner->fresh()->fiuu_token);
+        $this->assertStringNotContainsString('tok_', json_encode($transaction->payload));
+
+        $other = $this->createUser(['email' => 'b@example.com'])->checkout(2900)->transaction();
+        $payload = $this->payload($other, ['extraP' => '{"token":"tok_chosen"}', 'tranID' => '100001']);
+        $this->fiuuPosts('cashier.notify', $payload, ['token' => null])->assertOk();
+
+        $this->assertTrue($other->refresh()->paid());
+        $this->assertNull($other->owner->fresh()->fiuu_token);
+    }
+
+    public function test_a_payment_fiuu_does_not_confirm_is_not_recorded(): void
+    {
+        $answer = null;
+        Http::fake(['*' => function () use (&$answer) {
+            return $answer;
+        }]);
+
+        $transaction = $this->createUser()->checkout(2900)->transaction();
+        $payload = $this->payload($transaction);
+
+        foreach ([
+            'down' => Http::response('', 503),
+            'refused' => Http::response($this->confirmation($payload, ['StatCode' => '11'])),
+            'undecided' => Http::response($this->confirmation($payload, ['StatCode' => '22'])),
+            'another order' => Http::response($this->confirmation($payload, ['OrderID' => '9'.$transaction->order_id])),
+            'no order' => Http::response(['OrderID' => null] + $this->confirmation($payload)),
+            'another payment' => Http::response($this->confirmation($payload, ['TranID' => '100001'])),
+            'forged' => Http::response(['VrfKey' => str_repeat('0', 32)] + $this->confirmation($payload)),
+            'only held' => Http::response($this->confirmation($payload, ['StatName' => 'authorized'])),
+        ] as $case => $answer) {
+            $response = $this->post(route('cashier.notify'), $payload);
+
+            $response->assertServerError()->assertDontSee(WebhookController::ACKNOWLEDGEMENT);
+            $this->assertTrue($transaction->refresh()->pending(), $case);
+            $this->assertNull($transaction->fiuu_id, $case);
+        }
+
+        $answer = Http::response($this->confirmation($payload, ['StatName' => 'captured']));
+        $this->post(route('cashier.notify'), $payload)->assertOk();
+        $this->assertTrue($transaction->refresh()->paid());
+
+        // Fiuu reports a payment on three URLs; one question is enough.
+        $asked = count(Http::recorded());
+        $this->post(route('cashier.callback'), $payload)->assertOk();
+        Http::assertSentCount($asked);
+        Http::assertSent(fn ($request) => $request['txID'] === '100000' && $request['amount'] === '29.00');
+    }
+
+    public function test_a_hold_that_was_asked_for_is_recorded(): void
+    {
+        $hold = $this->createUser()->authorize(5000)->transaction();
+
+        $this->fiuuPosts('cashier.notify', $this->payload($hold), ['StatName' => 'authorized'])->assertOk();
+
+        $this->assertTrue($hold->refresh()->paid());
+    }
+
+    /**
+     * cashier:renew must not record what the notification was refused for.
+     */
+    public function test_a_sale_turned_into_a_hold_is_not_recorded_later_either(): void
     {
         $transaction = $this->createUser()->checkout(2900)->transaction();
 
-        $this->post(
-            route('cashier.notify').'?'.http_build_query(['extraP' => ['token' => 'tok_chosen']]),
-            $this->payload($transaction)
-        )->assertOk();
+        Http::fake(['*' => Http::response([
+            'VrfKey' => md5('29.00top-secret-keyACME'.$transaction->order_id.'00'),
+        ] + $this->confirmation($this->payload($transaction), ['StatName' => 'authorized']))]);
 
-        $this->assertTrue($transaction->refresh()->paid());
-        $this->assertNull($transaction->owner->fresh()->fiuu_token);
+        $this->assertFalse($transaction->reconcile());
+        $this->assertTrue($transaction->refresh()->pending());
+    }
+
+    public function test_the_amount_fiuu_confirms_is_the_one_that_counts(): void
+    {
+        $transaction = $this->createUser()->checkout(2900)->transaction();
+
+        $this->fiuuPosts('cashier.notify', $this->payload($transaction), ['Amount' => '1.01'])->assertOk();
+
+        $this->assertTrue($transaction->refresh()->failed());
+        $this->assertStringContainsString('1.01', $transaction->error_description);
     }
 
     public function test_an_unknown_order_is_not_acknowledged_and_is_logged_briefly(): void

@@ -16,6 +16,11 @@ class FiuuRequestFailed extends Exception
         return new static("The result Fiuu returned for order {$orderId} did not carry a valid signature.");
     }
 
+    public static function unconfirmed(string $orderId): static
+    {
+        return new static("Fiuu reported order {$orderId} paid, but did not confirm it when asked.");
+    }
+
     public static function unreadable(string $body): static
     {
         // An error page is as good as no answer; an empty one is what Fiuu says

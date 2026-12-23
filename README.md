@@ -25,7 +25,7 @@ Read this section before anything else. It explains every design decision in the
 
 Before this package can do anything, ask [support@fiuu.com](mailto:support@fiuu.com) to:
 
-1. **Enable tokenization and the `extraP` response parameter** on your merchant ID. Without `extraP` you never receive a card token, and nothing can ever recur.
+1. **Enable tokenization and the `extraP` response parameter** on your merchant ID. Without it you never receive a card token, and nothing can ever recur.
 2. **Enable the Recurring API** for your merchant ID.
 3. **Register the domain** your webhook URLs live on. Fiuu refuses callbacks to unregistered domains.
 
@@ -241,7 +241,9 @@ Cashier::handleNotificationsUsing(function (Transaction $transaction, array $pay
 });
 ```
 
-The callback gets every verified delivery, repeats included, so recognising a
+The payload is signed, but nobody has asked Fiuu about it yet: record it, and
+let `applyNotification()` decide whether it was paid. The callback gets every
+verified delivery, repeats included, so recognising a
 repeat is up to you. Fiuu is acknowledged when it returns; if it throws, Fiuu
 is not, and will retry. `WebhookHandled` does not fire. In the job, settle the
 payment as Cashier would have:
@@ -249,6 +251,20 @@ payment as Cashier would have:
 ```php
 $transaction->applyNotification($payload);
 ```
+
+It throws while Fiuu cannot confirm the payment, so let the job retry.
+
+#### Every payment is confirmed
+
+A notification that says a payment was made is not taken at its word. Cashier
+looks the transaction up at Fiuu first, and takes the amount, the currency and
+the card from that answer. Until Fiuu says yes, the payment stays pending and
+the notification is not acknowledged, so Fiuu sends it again; after that
+`cashier:renew` keeps asking. A sale that Fiuu only holds, which a customer can
+bring about by editing the payment request, stays pending too.
+
+This is one extra request per payment, to `q_by_tid.php` on the API host. Allow
+it through your firewall, and ask Fiuu for the request limit on your account.
 
 ### Scheduling renewals
 
@@ -1027,6 +1043,11 @@ FIUU_SANDBOX_CARD_API_URL=
 
 ## Upgrading to 2.0
 
+- A successful payment is looked up at Fiuu before it is recorded, and its card
+  comes from that answer rather than from `extraP`. See
+  [Every payment is confirmed](#every-payment-is-confirmed). A test that posts a
+  signed notification itself has to fake that lookup; `Cashier::fake()` does.
+- `$transaction->payload` no longer holds `extraP`, nor do the payment events.
 - A payment confirmed after it was recorded as failed fires `PaymentPaidLate`,
   not `PaymentSucceeded`, and no longer starts, renews or revives its
   subscription. See [Late payments](#late-payments).

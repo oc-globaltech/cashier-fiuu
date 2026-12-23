@@ -346,21 +346,87 @@ class Transaction extends Model
     {
         $status = static::statusFor((string) ($payload['status'] ?? ''));
 
-        // A successful payment's extraP is the only moment Fiuu hands over a
-        // card token, so missing it means paying on the hosted page again.
-        $extraP = $payload['extraP'] ?? null;
+        // Holds a card token that is not covered by the signature.
+        unset($payload['extraP']);
 
-        if (is_string($extraP)) {
-            $extraP = json_decode($extraP, true);
+        $card = [];
+
+        if ($status === static::STATUS_PAID) {
+            $fresh = $this->fresh();
+
+            // Fiuu reports one payment up to three times over.
+            if ($fresh?->paid() && $fresh->fiuu_id === (string) ($payload['tranID'] ?? '')) {
+                return false;
+            }
+
+            $card = $this->confirm($payload);
+
+            foreach (['amount' => 'Amount', 'currency' => 'Currency', 'channel' => 'Channel'] as $field => $answer) {
+                $payload[$field] = ($card[$answer] ?? null) ?: ($payload[$field] ?? null);
+            }
         }
 
-        $settled = $this->settle($status, $payload, is_array($extraP) ? $extraP : []);
+        $settled = $this->settle($status, $payload, $card);
 
         if (! $settled) {
             $this->reportAfterPaid($status, $payload);
         }
 
         return $settled;
+    }
+
+    /**
+     * Ask Fiuu about the payment a notification says was made.
+     *
+     * The signature leaves out the card and whether the money was taken or only
+     * held, and the customer's browser is handed a signed copy to alter. Fiuu
+     * may also have joined its fields for another order. So the answer decides,
+     * and without a clear yes nothing is recorded: Fiuu sends the notification
+     * again, and cashier:renew asks later.
+     *
+     * @param  array<string, mixed>  $payload
+     * @return array<string, mixed>
+     */
+    protected function confirm(array $payload): array
+    {
+        $fiuu = app(Fiuu::class);
+
+        $transactionId = (string) ($payload['tranID'] ?? '');
+
+        // The amount it reports, not the one asked for, or a payment of the
+        // wrong amount could not be found.
+        $result = $transactionId === '' ? [] : $fiuu->requery(
+            $transactionId,
+            str_replace(',', '', (string) ($payload['amount'] ?? $fiuu->formatAmount($this->amount)))
+        );
+
+        if (! $fiuu->verifyRequery($result)
+            || (string) ($result['TranID'] ?? '') !== $transactionId
+            || (string) ($result['OrderID'] ?? '') !== (string) $this->order_id
+            || $this->statusOf($result) !== static::STATUS_PAID) {
+            throw FiuuRequestFailed::unconfirmed((string) $this->order_id);
+        }
+
+        return $result;
+    }
+
+    /**
+     * What a requery says about this payment.
+     *
+     * Fiuu answers "00" for a card hold too. The customer can turn a sale into
+     * one by editing the payment request, so a hold only counts where one was
+     * asked for. A stored card charge never passes through their browser.
+     *
+     * @param  array<string, mixed>  $result
+     */
+    protected function statusOf(array $result): string
+    {
+        $held = strtolower((string) ($result['StatName'] ?? '')) === 'authorized'
+            && ! in_array($this->type, [static::TYPE_AUTHORIZATION, static::TYPE_RECURRING, static::TYPE_CHARGE], true);
+
+        $status = static::statusFor((string) ($result['StatCode'] ?? ''));
+
+        return $held && $status === static::STATUS_PAID ? static::STATUS_PENDING : $status;
     }
 
     /**
@@ -805,7 +871,7 @@ class Transaction extends Model
     {
         $result = $this->requery();
 
-        $status = static::statusFor((string) ($result['StatCode'] ?? ''));
+        $status = $this->statusOf($result);
 
         $young = $this->created_at?->gt(\Carbon\Carbon::now()->subMinutes((int) config('cashier-fiuu.requery_after', 120)));
 

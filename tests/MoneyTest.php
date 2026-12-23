@@ -29,7 +29,7 @@ class MoneyTest extends TestCase
 
         $payload['skey'] = app(Fiuu::class)->notificationSkey($payload, $key);
 
-        return $this->post(route('cashier.callback'), $payload);
+        return $this->fiuuPosts('cashier.callback', $payload);
     }
 
     protected function requeryReply(Transaction $transaction, array $fields = []): array

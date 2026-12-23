@@ -68,7 +68,7 @@ class SettlementTest extends TestCase
 
         $payload['skey'] = app(Fiuu::class)->notificationSkey($payload, $transaction->notificationKey());
 
-        return $this->post(route('cashier.notify'), $payload);
+        return $this->fiuuPosts('cashier.notify', $payload);
     }
 
     /** A requery answer for the transaction, signed as Fiuu signs it. */

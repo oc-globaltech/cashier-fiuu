@@ -23,6 +23,9 @@ class CashierFake
 {
     protected bool $bound = false;
 
+    /** @var array<string, array<string, mixed>> What each notified payment is confirmed with. */
+    protected array $notified = [];
+
     protected bool $refuseRecurring = false;
 
     protected string $refusalReason = 'Do not honour';
@@ -154,6 +157,8 @@ class CashierFake
     {
         $payload = $this->payload($transaction, $overrides);
 
+        $this->notified[(string) $payload['tranID']] = $payload;
+
         $payload['skey'] = $this->fiuu->notificationSkey($payload, $transaction->notificationKey());
 
         // Sent through the kernel rather than the router so the controller's
@@ -241,7 +246,9 @@ class CashierFake
         if (str_contains($url, '/q_by_tid.php') || str_contains($url, '/q_by_oid.php')) {
             $byOrderId = isset($data['oID']);
             $status = $byOrderId ? '11' : '00';
-            $amount = (string) ($data['amount'] ?? '');
+            $notice = $this->notified[(string) ($data['txID'] ?? '')] ?? [];
+            $status = (string) ($notice['status'] ?? $status);
+            $amount = (string) ($notice['amount'] ?? $data['amount'] ?? '');
             $merchantId = $this->fiuu->merchantId();
             $reference = (string) ($data['oID'] ?? $data['txID'] ?? '');
 
@@ -251,7 +258,11 @@ class CashierFake
                 'Domain' => $merchantId,
                 $byOrderId ? 'OrderID' : 'TranID' => $reference,
                 'VrfKey' => md5($amount.$this->fiuu->secretKey().$merchantId.$reference.$status),
-            ];
+            ] + ($notice ? [
+                'OrderID' => $notice['orderid'],
+                'Currency' => $notice['currency'],
+                'Channel' => $notice['channel'],
+            ] + (array) json_decode((string) ($notice['extraP'] ?? ''), true) : []);
         }
 
         // Refund APIs have their own shapes; return a signed acceptance.

@@ -176,7 +176,8 @@ class Fiuu
      */
     public function requery(string $transactionId, string $amount): array
     {
-        $response = Http::asForm()->post($this->apiUrl().'/RMS/q_by_tid.php', [
+        // Asked while Fiuu waits for its notification to be answered.
+        $response = Http::asForm()->timeout(10)->post($this->apiUrl().'/RMS/q_by_tid.php', [
             'amount' => $amount,
             'txID' => $transactionId,
             'domain' => $this->merchantId(),
