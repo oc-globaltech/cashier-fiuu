@@ -84,6 +84,10 @@ class Subscription extends Model
      */
     public function valid(): bool
     {
+        if (Cashier::$deactivatePastDue && $this->pastDue()) {
+            return false;
+        }
+
         return $this->active() || $this->onGracePeriod();
     }
 
@@ -91,14 +95,19 @@ class Subscription extends Model
     {
         return (is_null($this->ends_at) || $this->onGracePeriod()) &&
             ! $this->incomplete() &&
-            ! $this->canceled();
+            ! $this->canceled() &&
+            ! (Cashier::$deactivatePastDue && $this->pastDue());
     }
 
     public function scopeActive(Builder $query): void
     {
         $query->where(function (Builder $query) {
             $query->whereNull('ends_at')->orWhere('ends_at', '>', Carbon::now());
-        })->whereNotIn('fiuu_status', [static::STATUS_INCOMPLETE, static::STATUS_CANCELED]);
+        })->whereNotIn('fiuu_status', [
+            static::STATUS_INCOMPLETE,
+            static::STATUS_CANCELED,
+            ...(Cashier::$deactivatePastDue ? [static::STATUS_PAST_DUE] : []),
+        ]);
     }
 
     /**
@@ -117,6 +126,28 @@ class Subscription extends Model
     public function pastDue(): bool
     {
         return $this->fiuu_status === static::STATUS_PAST_DUE;
+    }
+
+    /**
+     * Whether the customer has to do something before this is paid for.
+     */
+    public function hasIncompletePayment(): bool
+    {
+        return $this->pastDue() || $this->incomplete();
+    }
+
+    /**
+     * The newest payment for this subscription, paid or not. Refunds are left out.
+     */
+    public function latestPayment(): ?Payment
+    {
+        /** @var Transaction|null $transaction */
+        $transaction = $this->transactions()
+            ->where('type', '!=', Transaction::TYPE_REFUND)
+            ->latest((new Cashier::$transactionModel)->getKeyName())
+            ->first();
+
+        return $transaction?->asPayment();
     }
 
     public function scopePastDue(Builder $query): void
@@ -468,8 +499,9 @@ class Subscription extends Model
     public function cancel(): static
     {
         // Nothing was paid for, so there is no period to run out. A grace
-        // period here would let resume() activate a subscription never paid.
-        if ($this->incomplete()) {
+        // period here would let resume() activate a subscription never paid,
+        // or give back the access a refused renewal took away.
+        if ($this->incomplete() || (Cashier::$deactivatePastDue && $this->pastDue())) {
             return $this->cancelNow();
         }
 
@@ -487,7 +519,7 @@ class Subscription extends Model
 
     public function cancelAt(DateTimeInterface $endsAt): static
     {
-        if ($this->incomplete()) {
+        if ($this->incomplete() || (Cashier::$deactivatePastDue && $this->pastDue())) {
             return $this->cancelNow();
         }
 

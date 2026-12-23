@@ -35,6 +35,11 @@ class Cashier
     public static string $transactionModel = Transaction::class;
 
     /**
+     * Indicates if a refused renewal takes access away at once.
+     */
+    public static bool $deactivatePastDue = false;
+
+    /**
      * Indicates if migrations will be run without being published.
      */
     public static bool $runsMigrations = false;
@@ -186,6 +191,15 @@ class Cashier
     public static function useTransactionModel(string $model): void
     {
         static::$transactionModel = $model;
+    }
+
+    /**
+     * Take access away as soon as a renewal is refused, not only once the
+     * retries run out. Renewals are still retried either way.
+     */
+    public static function deactivatePastDue(bool $deactivate = true): void
+    {
+        static::$deactivatePastDue = $deactivate;
     }
 
     /**

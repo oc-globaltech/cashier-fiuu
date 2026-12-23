@@ -561,6 +561,18 @@ if ($user->subscription('default')->incomplete()) {
 }
 ```
 
+#### Incomplete payments
+
+`hasIncompletePayment()` covers both a first payment that has not cleared and a refused renewal, and `latestPayment()` is the newest payment, paid or not:
+
+```php
+if ($user->hasIncompletePayment('default')) {
+    $payment = $user->subscription('default')->latestPayment();   // Payment|null
+
+    $payment?->isFailed();
+}
+```
+
 #### Past due state
 
 If a renewal is refused, the subscription becomes `past_due` and its billing date moves to the retry window rather than staying in the past, so the renewal command does not charge the same declining card on every run. It still counts as valid, which gives you room to warn the customer:
@@ -570,6 +582,14 @@ if ($user->subscription('default')->pastDue()) {
     // ...
 }
 ```
+
+To take access away as soon as a renewal is refused, call this in a service provider:
+
+```php
+Cashier::deactivatePastDue();
+```
+
+`valid()`, `active()`, the `active` scope, `subscribed()` and the `subscribed` middleware then say no until a retry is paid. Renewals are still retried. Canceling a past due subscription ends it at once, as there is no paid period left.
 
 After `FIUU_MAX_RETRIES` consecutive refusals the subscription is canceled outright. Both knobs live in `config/cashier-fiuu.php`:
 

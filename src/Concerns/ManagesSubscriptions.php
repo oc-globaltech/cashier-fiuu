@@ -38,6 +38,14 @@ trait ManagesSubscriptions
     }
 
     /**
+     * Determine if a subscription waits for its first payment or a refused renewal.
+     */
+    public function hasIncompletePayment(string $type = 'default'): bool
+    {
+        return (bool) $this->subscription($type)?->hasIncompletePayment();
+    }
+
+    /**
      * Determine if the billable has a valid subscription of the given type.
      */
     public function subscribed(string $type = 'default', ?string $plan = null): bool
