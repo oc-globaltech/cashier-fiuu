@@ -343,7 +343,7 @@ Fiuu has no customer object. A card token *is* the customer, as far as the gatew
 
 ### Syncing customer details
 
-Push the current name, email and phone to Fiuu so the stored token stays attached to the right buyer:
+Push the current name, email and phone to Fiuu so the default card stays attached to the right buyer:
 
 ```php
 $user->syncFiuuCustomerDetails();
@@ -352,8 +352,10 @@ $user->syncFiuuCustomerDetails();
 Or update explicitly:
 
 ```php
-$user->updateFiuuCustomer(['name' => 'New Name', 'email' => 'new@example.com']);
+$result = $user->updateFiuuCustomer(['name' => 'New Name', 'email' => 'new@example.com']);
 ```
+
+Both ask Fiuu for the details it has now, because it finds the card by those. Fiuu enables both requests on request. `$result['status']` says whether the change was made; `syncFiuuCustomerDetails()` does not.
 
 Retrieve what Fiuu knows about the token:
 
@@ -1095,7 +1097,7 @@ $buyer = ['id' => $user->id, 'name' => 'Ali', 'email' => 'ali@example.com', 'mob
 
 Cashier::fiuu()->retrieveToken($buyer);              // find the token Fiuu holds for a buyer
 Cashier::fiuu()->tokenDetails('tok_1');              // the buyer behind a token
-Cashier::fiuu()->updateToken('tok_1', $buyer);       // change those details
+Cashier::fiuu()->updateToken('tok_1', $buyer, $new); // change those details, $new as JSON
 Cashier::fiuu()->deleteToken('tok_1', $buyer);       // revoke it
 Cashier::fiuu()->tokenize($buyer, $encryptedCard);   // create one outright
 ```

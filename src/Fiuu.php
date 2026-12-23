@@ -693,9 +693,26 @@ class Fiuu
     }
 
     /**
-     * Change the buyer details, or the card, behind a token.
+     * The buyer details in an answer of tokenDetails(), as the other token
+     * methods take them. Fiuu finds a token by these, not by the current ones.
      *
-     * @param  array<string, mixed>  $customer
+     * @param  array<string, mixed>  $details
+     * @return array<string, string> empty when Fiuu did not give them
+     */
+    public function storedBuyer(array $details): array
+    {
+        return array_filter([
+            'name' => (string) ($details['billing_name'] ?? ''),
+            'email' => (string) ($details['billing_email'] ?? ''),
+            'mobile' => (string) ($details['billing_mobile'] ?? ''),
+        ], fn (string $value) => $value !== '');
+    }
+
+    /**
+     * Change the buyer details behind a token.
+     *
+     * @param  array<string, mixed>  $customer  the details Fiuu has now, which it finds the token by
+     * @param  string  $detail  the new ones, as JSON: billing_name, billing_email, billing_mobile, custID
      * @return array<string, mixed>
      */
     public function updateToken(string $token, array $customer, string $detail = ''): array

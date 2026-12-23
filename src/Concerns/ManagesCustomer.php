@@ -102,21 +102,36 @@ trait ManagesCustomer
     }
 
     /**
-     * Update the buyer details Fiuu stores against the current token.
+     * Update the buyer details Fiuu stores against the default card.
      *
-     * @return array<string, mixed>
+     * @param  array<string, string|null>  $options  name, email, mobile or id, where they differ from the customer's
+     * @return array<string, mixed> Fiuu's answer; its status is false if nothing changed
      */
     public function updateFiuuCustomer(array $options = []): array
     {
         $this->assertTokenExists();
 
-        $details = array_merge($this->fiuuBuyerDetails(), $options);
+        $fiuu = app(Fiuu::class);
+        $token = (string) $this->fiuu_token;
+        $current = $this->fiuuBuyerDetails();
 
-        return app(Fiuu::class)->updateToken((string) $this->fiuu_token, $details);
+        // Fiuu finds the card by the details it has now, and takes the new ones
+        // separately. An account that may not ask for them has to guess.
+        $stored = $fiuu->storedBuyer($fiuu->tokenDetails($token)) ?: $current;
+
+        $new = array_merge($current, $options);
+
+        return $fiuu->updateToken($token, $stored, (string) json_encode(array_filter([
+            'billing_name' => $new['name'],
+            'billing_email' => $new['email'],
+            'billing_mobile' => $new['mobile'],
+            // Checkout gives Fiuu no customer ID, so one is only added on request.
+            'custID' => $options['id'] ?? null,
+        ], fn ($value) => (string) $value !== ''), JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
     }
 
     /**
-     * Push the current name, email and phone to Fiuu.
+     * Push the current name, email and phone to Fiuu, for the default card.
      *
      * @return $this
      */

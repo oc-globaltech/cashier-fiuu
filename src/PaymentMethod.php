@@ -123,11 +123,7 @@ class PaymentMethod extends Model
             return ['gone' => true] + $stored;
         }
 
-        $buyer = array_filter([
-            'name' => $stored['billing_name'] ?? null,
-            'email' => $stored['billing_email'] ?? null,
-            'mobile' => $stored['billing_mobile'] ?? null,
-        ]);
+        $buyer = $fiuu->storedBuyer($stored);
 
         // Fiuu enables that question separately from the deletion.
         if (! $buyer) {

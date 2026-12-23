@@ -95,6 +95,37 @@ class TokenApiTest extends TestCase
         $this->assertFalse($user->hasDefaultPaymentMethod());
     }
 
+    /**
+     * Fiuu finds the card by the details it has, not by the new ones.
+     */
+    public function test_new_customer_details_are_sent_apart_from_the_stored_ones(): void
+    {
+        $stored = ['status' => true, 'billing_name' => 'Old Name', 'billing_email' => 'old@example.com', 'billing_mobile' => '0100000000'];
+        Http::swap(new \Illuminate\Http\Client\Factory);
+        Http::fake(function (Request $request) use (&$stored) {
+            return Http::response($request['action'] === 'GET_TOKEN_DETAILS' ? $stored : ['status' => true]);
+        });
+
+        $user = $this->createUser(['fiuu_token' => 'tok_1', 'name' => 'Zoë']);
+        $user->syncFiuuCustomerDetails();
+
+        $new = '{"billing_name":"Zoë","billing_email":"ali@example.com","billing_mobile":"0163331111"}';
+        Http::assertSent(fn (Request $request) => $request['action'] === 'EDIT_TOKEN_DETAILS'
+            && [$request['billing_name'], $request['billing_email'], $request['billing_mobile'], $request['custID']]
+                === ['Old Name', 'old@example.com', '0100000000', '']
+            && $request['detail'] === $new);
+        $this->assertSigned(hash_hmac('sha256',
+            'EDIT_TOKEN_DETAILS'.'old@example.com'.'0100000000'.'Old Name'.$new.self::MERCHANT.'tok_1', self::SECRET));
+
+        // Without the stored details, the customer's are the best guess.
+        $stored = ['status' => false, 'error_code' => 'TK08'];
+        $this->assertTrue($user->updateFiuuCustomer(['email' => 'new@example.com'])['status']);
+
+        Http::assertSent(fn (Request $request) => $request['action'] === 'EDIT_TOKEN_DETAILS'
+            && $request['billing_email'] === 'ali@example.com'
+            && json_decode($request['detail'], true)['billing_email'] === 'new@example.com');
+    }
+
     protected function assertSigned(string $signature): void
     {
         Http::assertSent(fn (Request $request) => str_starts_with($request->url(), 'https://pay.fiuu.com/RMS/API/token/index.php')
