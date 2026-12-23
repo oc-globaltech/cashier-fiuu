@@ -35,6 +35,15 @@ class Fiuu
         $this->lookupPause = max(0, $seconds);
     }
 
+    protected function waitForTurn(): void
+    {
+        if ($this->lookupPause && $this->lastLookup !== null) {
+            usleep((int) (max(0, $this->lastLookup + $this->lookupPause - hrtime(true) / 1e9) * 1e6));
+        }
+
+        $this->lastLookup = hrtime(true) / 1e9;
+    }
+
     /**
      * Ask Fiuu about a payment or a refund.
      *
@@ -43,18 +52,20 @@ class Fiuu
      */
     protected function lookup(string $path, array $fields): array
     {
-        if ($this->lookupPause && $this->lastLookup !== null) {
-            usleep((int) (max(0, $this->lastLookup + $this->lookupPause - hrtime(true) / 1e9) * 1e6));
-        }
-
-        $this->lastLookup = hrtime(true) / 1e9;
+        $this->waitForTurn();
 
         // Short, as Fiuu may be waiting for its notification to be answered.
         $response = Http::asForm()->timeout(10)->post($this->apiUrl().$path, $fields);
 
         // Fiuu documents the text of this error (Q99) but not its format. It is
-        // no answer, and must not be read as Fiuu not knowing the payment.
-        if (stripos($response->body(), 'massive connection') !== false) {
+        // no answer, and must not be read as Fiuu not knowing the payment. Only
+        // looked for in an error: the rest may hold what the customer typed.
+        $answer = json_decode($response->body(), true);
+        $error = is_array($answer)
+            ? implode(' ', array_filter([$answer['error_code'] ?? null, $answer['error_desc'] ?? null, $answer['error'] ?? null], 'is_string'))
+            : $response->body();
+
+        if (preg_match('/massive connection|\bQ99\b/i', $error)) {
             throw FiuuRequestFailed::status(429, $response->body());
         }
 
@@ -80,9 +91,10 @@ class Fiuu
             $records[$index] = $this->recurringRecord($charge);
         }
 
-        $response = Http::asForm()->post($this->recurringUrl(), $records);
+        $results = $this->decode(Http::asForm()->post($this->recurringUrl(), $records));
 
-        return $this->decode($response);
+        // One answer for the whole request instead of a list of them.
+        return isset($results['status']) ? [$results] : $results;
     }
 
     /**
@@ -752,6 +764,8 @@ class Fiuu
 
         ksort($fields);
 
+        $this->waitForTurn();
+
         $response = Http::asForm()->post(rtrim($this->payUrl(), '/').'/RMS/API/token/index.php', $fields + [
             'signature' => hash_hmac('sha256', implode('', $fields), $this->key($key)),
         ]);
@@ -839,14 +853,12 @@ class Fiuu
      */
     public function queryOrderAttempts(string $orderId): array
     {
-        $response = Http::asForm()->post($this->apiUrl().'/RMS/query/q_oid_batch.php', [
+        return $this->lookup('/RMS/query/q_oid_batch.php', [
             'oID' => $orderId,
             'domain' => $this->merchantId(),
             'skey' => md5($orderId.$this->merchantId().$this->verifyKey()),
             'type' => 2,
         ]);
-
-        return $this->decode($response);
     }
 
     /**

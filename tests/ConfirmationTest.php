@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use OcGlobalTech\CashierFiuu\Events\PaymentPaidLate;
+use OcGlobalTech\CashierFiuu\Events\PaymentUnresolved;
 use OcGlobalTech\CashierFiuu\Fiuu;
 use OcGlobalTech\CashierFiuu\Subscription;
 use OcGlobalTech\CashierFiuu\Transaction;
@@ -446,6 +447,7 @@ class ConfirmationTest extends TestCase
         $this->fiuuPosts('cashier.callback', $this->notice($renewal), null)->assertServerError();
         $this->assertSame('77001', $renewal->refresh()->payload['claimed']);
 
+        Event::fake([PaymentUnresolved::class]);
         $this->travel(5)->days();
         $this->assertTrue($subscription->refresh()->dueForRenewal());
         $this->artisan('cashier:renew');
@@ -453,9 +455,19 @@ class ConfirmationTest extends TestCase
         $this->assertNull($subscription->renew());
         Http::assertNotSent(fn ($request) => ! str_contains($request->url(), 'q_by_'));
 
-        // Not for ever: the payment may never have been made.
+        // Held until somebody settles it, so somebody has to be told, once.
         $this->travel(31)->days();
+        $this->artisan('cashier:renew')->assertFailed();
+        $this->artisan('cashier:renew')->assertFailed();
+        Event::assertDispatchedTimes(PaymentUnresolved::class, 1);
+        $this->assertTrue($subscription->hasPendingPayment());
+
+        // Fiuu's refusal arriving again does not settle it. The merchant does.
+        $this->notify($renewal, '11')->assertOk();
+        $this->assertTrue($subscription->hasPendingPayment());
+        $renewal->settle(Transaction::STATUS_FAILED);
         $this->assertFalse($subscription->hasPendingPayment());
+        $this->assertTrue($subscription->refresh()->dueForRenewal());
     }
 
     public function test_a_late_first_payment_or_one_the_customer_replaced_is_not_a_renewal(): void

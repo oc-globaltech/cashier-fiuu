@@ -260,7 +260,8 @@ A notification that says a payment was made is not taken at its word. Cashier
 looks the transaction up at Fiuu first, and takes the amount, the currency and
 the card from that answer. Until Fiuu says yes, the payment stays pending and
 the notification is not acknowledged, so Fiuu sends it again; after that
-`cashier:renew` keeps asking for up to 30 days. A sale that Fiuu only holds, which a customer can bring
+`cashier:renew` keeps asking, for up to 30 days, or for a charge to a saved card
+until it is settled. A sale that Fiuu only holds, which a customer can bring
 about by editing the payment request, stays pending until Fiuu takes or releases
 the money.
 
@@ -717,7 +718,11 @@ $transaction = $user->charge(5000, ['description' => 'One month of support']);
 
 The transaction is `pending` until Fiuu's callback confirms it.
 
-If Fiuu's reply is lost, `charge()` throws and the charge stays pending. Calling it again for the same amount throws `FiuuRequestFailed`, with that charge in `$e->transaction`, until it is settled. Pass an `order_id` of your own when you charge from a queued job: it can only be used once.
+If Fiuu's reply is lost, `charge()` throws and the charge stays pending. Calling it again for the same amount throws `FiuuRequestFailed`, with that charge in `$e->transaction`, until it is settled. 
+
+**A queued job that may run twice must pass an `order_id` of its own**, at most 32 characters and the same on every attempt. It can only be used once. Without it, a job retried after the first charge was settled as paid charges again.
+
+**Do not call `charge()`, `refund()`, `capture()` or `void()` inside a database transaction of your own.** When they throw, your rollback also removes the record that something was sent, and the next attempt could move the money a second time.
 
 ### Charge with a hosted payment page
 
@@ -920,14 +925,15 @@ cannot be called back. Should it be paid too, it buys the period after.
 
 When the reply to a renewal or a `charge()` is lost, Fiuu may or may not have
 taken the money. Cashier keeps asking, and neither gives the charge up nor sends
-it again, so its subscription is not billed and stays valid meanwhile. After
+it again, so its subscription is not billed and stays valid meanwhile. The same
+goes for one Fiuu refused, then reported paid, and never confirmed. After
 `FIUU_ABANDON_AFTER` minutes, `PaymentUnresolved` fires once and `cashier:renew`
 exits non-zero on every run until the charge is settled. Look the order up in the
 merchant portal, then:
 
 ```php
-$transaction->settle('paid');     // Fiuu took it
-$transaction->settle('failed');   // it did not: a renewal is tried again
+$transaction->settle('paid', ['tranID' => '77001']);   // Fiuu took it: its ID is needed to refund it
+$transaction->settle('failed');                        // it did not: a renewal is tried again
 ```
 
 ### Money that does not match
@@ -1196,7 +1202,11 @@ FIUU_SANDBOX_CARD_API_URL=
 - `void()` throws `FiuuRequestFailed` once any of the payment was refunded, while a
   refund of it is pending, and when it was voided already.
 - `charge()` throws `FiuuRequestFailed` while an earlier one for the same customer
-  and amount has had no answer, unless you pass an `order_id`.
+  and amount has had no answer, unless you pass an `order_id`. So does
+  `newSubscription()->add()` for the same type. A timeout in `charge()` is a
+  `FiuuRequestFailed` too, no longer a `ConnectionException`.
+- Order IDs are at most 32 characters, the length Fiuu documents for the ones it
+  sends back. Those of customers with UUID keys used to have 40.
 - A payment whose amount or currency is not what the order asked for delivers
   nothing and fires `PaymentMismatched`. See
   [Money that does not match](#money-that-does-not-match).

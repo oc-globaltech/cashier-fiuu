@@ -5,6 +5,7 @@ namespace OcGlobalTech\CashierFiuu\Concerns;
 use Illuminate\Support\Arr;
 use OcGlobalTech\CashierFiuu\Cashier;
 use OcGlobalTech\CashierFiuu\Checkout;
+use Illuminate\Http\Client\ConnectionException;
 use OcGlobalTech\CashierFiuu\Exceptions\FiuuRequestFailed;
 use OcGlobalTech\CashierFiuu\Exceptions\InvalidPaymentMethod;
 use OcGlobalTech\CashierFiuu\Fiuu;
@@ -58,7 +59,7 @@ trait PerformsCharges
             return $transaction;
         });
 
-        $results = $fiuu->recurring([[
+        $records = [[
             'token' => $this->fiuu_token,
             'order_id' => $transaction->order_id,
             'currency' => $currency,
@@ -68,9 +69,13 @@ trait PerformsCharges
             'mobile' => $this->fiuuPhone(),
             'description' => $options['description'] ?? config('app.name'),
             'customer_id' => (string) $this->getKey(),
-        ]]);
+        ]];
 
-        $result = $results[0] ?? [];
+        try {
+            $result = $fiuu->recurring($records)[0] ?? [];
+        } catch (ConnectionException|FiuuRequestFailed $e) {
+            throw FiuuRequestFailed::unanswered($transaction, $e);
+        }
 
         // Neither yes nor no, so Fiuu may have taken it.
         if (! isset($result['status'])) {
@@ -100,13 +105,10 @@ trait PerformsCharges
     {
         /** @var Transaction|null $unanswered */
         $unanswered = $this->transactions()
-            ->where('status', Transaction::STATUS_PENDING)
+            ->unanswered()
             ->where('type', Transaction::TYPE_CHARGE)
             ->where('amount', $amount)
             ->where('currency', $currency)
-            // Any answer leaves at least one of these.
-            ->whereNull('fiuu_id')
-            ->whereNull('payload')
             ->first();
 
         return $unanswered;

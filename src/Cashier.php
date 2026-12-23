@@ -133,9 +133,10 @@ class Cashier
             return call_user_func(static::$orderIdGenerator, $owner, $purpose);
         }
 
-        // Fiuu caps order IDs at 40 characters. Only the key is shortened: the
-        // random suffix is what keeps two orders for one owner apart.
-        $prefix = substr($purpose.'-'.$owner->getKey(), 0, 23);
+        // Fiuu takes order IDs of 40 characters, but documents 32 for the one it
+        // sends back and looks up. Only the key is shortened: the random suffix
+        // is what keeps two orders for one owner apart.
+        $prefix = substr($purpose.'-'.$owner->getKey(), 0, 15);
 
         return $prefix.'-'.bin2hex(random_bytes(8));
     }

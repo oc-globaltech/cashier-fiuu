@@ -163,12 +163,6 @@ parameters:
 			path: src/Subscription.php
 
 		-
-			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$order_id\.$#'
-			identifier: property.notFound
-			count: 1
-			path: src/Subscription.php
-
-		-
 			message: '#^Call to an undefined method Illuminate\\Database\\Eloquent\\Builder\:\:canceled\(\)\.$#'
 			identifier: method.notFound
 			count: 1
@@ -229,18 +223,6 @@ parameters:
 			path: src/Subscription.php
 
 		-
-			message: '#^Method OcGlobalTech\\CashierFiuu\\Subscription\:\:startCharge\(\) should return OcGlobalTech\\CashierFiuu\\Transaction\|null but returns Illuminate\\Database\\Eloquent\\Model\.$#'
-			identifier: return.type
-			count: 1
-			path: src/Subscription.php
-
-		-
-			message: '#^Parameter \#1 \$transaction of method OcGlobalTech\\CashierFiuu\\Subscription\:\:failCharge\(\) expects OcGlobalTech\\CashierFiuu\\Transaction, Illuminate\\Database\\Eloquent\\Model given\.$#'
-			identifier: argument.type
-			count: 4
-			path: src/Subscription.php
-
-		-
 			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$fiuu_token\.$#'
 			identifier: property.notFound
 			count: 1
@@ -254,6 +236,12 @@ parameters:
 
 		-
 			message: '#^Call to an undefined method Illuminate\\Database\\Eloquent\\Model\:\:subscriptions\(\)\.$#'
+			identifier: method.notFound
+			count: 2
+			path: src/SubscriptionBuilder.php
+
+		-
+			message: '#^Call to an undefined method Illuminate\\Database\\Eloquent\\Relations\\HasMany\:\:unanswered\(\)\.$#'
 			identifier: method.notFound
 			count: 1
 			path: src/SubscriptionBuilder.php
@@ -331,12 +319,6 @@ parameters:
 			path: src/Transaction.php
 
 		-
-			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$order_id\.$#'
-			identifier: property.notFound
-			count: 1
-			path: tests/TestCase.php
-
-		-
 			message: '#^Access to an undefined property OcGlobalTech\\CashierFiuu\\Tests\\User\:\:\$fiuu_card_brand\.$#'
 			identifier: property.notFound
 			count: 1
@@ -361,21 +343,15 @@ parameters:
 			path: tests/TestCase.php
 
 		-
-			message: '#^Call to an undefined method Illuminate\\Database\\Eloquent\\Model\:\:markAsFailed\(\)\.$#'
-			identifier: method.notFound
-			count: 1
-			path: tests/TestCase.php
-
-		-
 			message: '#^Call to an undefined method Illuminate\\Database\\Eloquent\\Relations\\HasMany\:\:paid\(\)\.$#'
 			identifier: method.notFound
 			count: 2
 			path: tests/TestCase.php
 
 		-
-			message: '#^Method OcGlobalTech\\CashierFiuu\\Tests\\User\:\:charge\(\) should return OcGlobalTech\\CashierFiuu\\Transaction but returns Illuminate\\Database\\Eloquent\\Model\.$#'
-			identifier: return.type
-			count: 2
+			message: '#^Call to an undefined method Illuminate\\Database\\Eloquent\\Relations\\HasMany\:\:unanswered\(\)\.$#'
+			identifier: method.notFound
+			count: 1
 			path: tests/TestCase.php
 
 		-
@@ -410,12 +386,6 @@ parameters:
 
 		-
 			message: '#^Parameter \#1 \$key of method Illuminate\\Database\\Eloquent\\Collection\<int,Illuminate\\Database\\Eloquent\\Model\>\:\:contains\(\) expects \(callable\(Illuminate\\Database\\Eloquent\\Model, int\)\: bool\)\|Illuminate\\Database\\Eloquent\\Model\|int\|string, Closure\(OcGlobalTech\\CashierFiuu\\Subscription\)\: bool given\.$#'
-			identifier: argument.type
-			count: 1
-			path: tests/TestCase.php
-
-		-
-			message: '#^Parameter \#1 \$transaction of class OcGlobalTech\\CashierFiuu\\Events\\PaymentFailed constructor expects OcGlobalTech\\CashierFiuu\\Transaction, Illuminate\\Database\\Eloquent\\Model given\.$#'
 			identifier: argument.type
 			count: 1
 			path: tests/TestCase.php

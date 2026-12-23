@@ -33,9 +33,19 @@ class ChargeRenewalsCommand extends Command
     public function handle(): int
     {
         $this->blocked = false;
-        $reconciled = true;
 
         app(Fiuu::class)->pauseBetweenLookups((float) config('cashier-fiuu.requery_pause', 5));
+
+        try {
+            return $this->renew();
+        } finally {
+            app(Fiuu::class)->pauseBetweenLookups(0);
+        }
+    }
+
+    protected function renew(): int
+    {
+        $reconciled = true;
 
         // Whatever is wrong with one row, everyone else's renewal is still due.
         try {
@@ -44,8 +54,10 @@ class ChargeRenewalsCommand extends Command
             report($e);
             $this->error("Reconciling pending payments failed: {$e->getMessage()}");
             $reconciled = false;
-        } finally {
-            app(Fiuu::class)->pauseBetweenLookups(0);
+        }
+
+        if ($this->blocked) {
+            $this->error('Fiuu blocks further lookups for now. The rest is asked about on the next run.');
         }
 
         $charged = $this->chargeDue();
@@ -60,7 +72,7 @@ class ChargeRenewalsCommand extends Command
             return self::FAILURE;
         }
 
-        return $reconciled ? self::SUCCESS : self::FAILURE;
+        return $reconciled && ! $this->blocked ? self::SUCCESS : self::FAILURE;
     }
 
     /**
@@ -91,23 +103,26 @@ class ChargeRenewalsCommand extends Command
     protected function reportUnresolved(): int
     {
         $model = Cashier::$transactionModel;
+        $reported = 'Fiuu has not said how this charge ended.';
 
         $unresolved = (new $model)->newQuery()
-            ->pending()
+            ->undecided()
             ->whereIn('type', [Transaction::TYPE_RECURRING, Transaction::TYPE_CHARGE])
             ->where('created_at', '<=', Carbon::now()->subMinutes((int) config('cashier-fiuu.abandon_after', 1440)));
 
         (clone $unresolved)
-            ->whereNull('error_description')
+            // One recorded as failed still has the reason of that refusal here.
+            ->where(fn (Builder $query) => $query->whereNull('error_description')
+                ->orWhere(fn (Builder $query) => $query->failed()->where('error_description', '!=', $reported)))
             ->oldest()
             ->limit((int) $this->option('limit'))
             ->get()
-            ->each(function (Transaction $transaction) {
+            ->each(function (Transaction $transaction) use ($reported) {
                 try {
                     PaymentUnresolved::dispatch($transaction);
 
-                    $transaction->newQuery()->whereKey($transaction->getKey())->pending()
-                        ->update(['error_description' => 'Fiuu has not said how this charge ended.']);
+                    $transaction->newQuery()->whereKey($transaction->getKey())->undecided()
+                        ->update(['error_description' => $reported]);
                 } catch (Throwable $e) {
                     $this->error("Reporting order {$transaction->order_id} failed: {$e->getMessage()}");
                 }

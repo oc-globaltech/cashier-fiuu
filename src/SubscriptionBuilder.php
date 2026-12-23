@@ -6,6 +6,7 @@ use Carbon\Carbon;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Arr;
+use OcGlobalTech\CashierFiuu\Exceptions\FiuuRequestFailed;
 use OcGlobalTech\CashierFiuu\Exceptions\InvalidPaymentMethod;
 use OcGlobalTech\CashierFiuu\Exceptions\PaymentFailed;
 
@@ -152,6 +153,19 @@ class SubscriptionBuilder
     {
         if (! $this->owner->hasFiuuToken()) {
             throw InvalidPaymentMethod::notFound($this->owner);
+        }
+
+        // Tried before, and Fiuu may have taken that charge.
+        $unanswered = $this->owner->subscriptions()
+            ->where('type', $this->type)
+            ->where('fiuu_status', Subscription::STATUS_INCOMPLETE)
+            ->get()
+            ->map(fn (Subscription $subscription) => $subscription->transactions()->unanswered()->first())
+            ->filter()
+            ->first();
+
+        if ($unanswered) {
+            throw FiuuRequestFailed::unanswered($unanswered);
         }
 
         $subscription = $this->createSubscription();

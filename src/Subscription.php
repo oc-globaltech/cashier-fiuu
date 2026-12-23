@@ -10,6 +10,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Arr;
+use OcGlobalTech\CashierFiuu\Exceptions\FiuuRequestFailed;
 use OcGlobalTech\CashierFiuu\Exceptions\InvalidAmount;
 use OcGlobalTech\CashierFiuu\Exceptions\SubscriptionUpdateFailure;
 
@@ -674,6 +675,7 @@ class Subscription extends Model
             ]);
         });
 
+        /** @var Transaction|null $transaction */
         if (! $transaction) {
             return null;
         }
@@ -714,7 +716,12 @@ class Subscription extends Model
 
         $result = $results[0] ?? [];
 
-        if (($result['status'] ?? 'failed') !== 'accepted') {
+        // Neither yes nor no, so Fiuu may have taken it: it stays pending.
+        if (! isset($result['status'])) {
+            throw FiuuRequestFailed::unanswered($transaction);
+        }
+
+        if ($result['status'] !== 'accepted') {
             return $this->failCharge($transaction, $result, $result['reason'] ?? 'Fiuu did not accept the recurring request.');
         }
 

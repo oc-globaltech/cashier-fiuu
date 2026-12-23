@@ -49,9 +49,11 @@ class LookupTest extends TestCase
 
         // A webhook must not be kept waiting afterwards.
         $before = hrtime(true) / 1e9;
-        try {
-            Cashier::fiuu()->requery('77001', '29.00');
-        } catch (\Throwable) {
+        foreach ([1, 2] as $_) {
+            try {
+                Cashier::fiuu()->requery('77001', '29.00');
+            } catch (\Throwable) {
+            }
         }
         $this->assertLessThan(0.15, hrtime(true) / 1e9 - $before);
     }
@@ -72,11 +74,21 @@ class LookupTest extends TestCase
             $this->row(Transaction::TYPE_CHECKOUT);
             $this->row(Transaction::TYPE_REFUND);
 
-            $this->artisan('cashier:renew');
+            $this->artisan('cashier:renew')->assertFailed();
 
             Http::assertSentCount(1);
             $this->assertTrue($old->refresh()->pending());
             Transaction::query()->delete();
         }
+    }
+
+    /**
+     * Fiuu answers with the name the customer paid under.
+     */
+    public function test_a_customer_cannot_pass_their_name_off_as_a_block(): void
+    {
+        Http::fake(['*' => Http::response(['BillingName' => 'massive connection Q99', 'StatCode' => '11'])]);
+
+        $this->assertSame('11', Cashier::fiuu()->requery('77001', '29.00')['StatCode']);
     }
 }

@@ -25,9 +25,9 @@ class FiuuRequestFailed extends Exception
         return new static("Fiuu reported order {$orderId} paid, but did not confirm it when asked.");
     }
 
-    public static function unanswered(Transaction $transaction): self
+    public static function unanswered(Transaction $transaction, ?\Throwable $previous = null): self
     {
-        $exception = new self("Fiuu has not said whether order {$transaction->order_id} was charged. Settle it before charging the same amount again.");
+        $exception = new self("Fiuu has not said whether order {$transaction->order_id} was charged. Settle it before charging the same amount again.", 0, $previous);
         $exception->transaction = $transaction;
 
         return $exception;

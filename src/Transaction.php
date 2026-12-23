@@ -126,15 +126,30 @@ class Transaction extends Model
     }
 
     /**
-     * Payments whose outcome only Fiuu can tell: the pending ones, and for 30
-     * days those recorded as failed that Fiuu has reported paid since.
+     * Payments whose outcome only Fiuu can tell: the pending ones, and those
+     * recorded as failed that Fiuu has reported paid since. A charge to a saved
+     * card stays so until somebody settles it, a hosted payment for 30 days.
      */
     public function scopeUndecided(Builder $query): void
     {
         $query->where(fn (Builder $query) => $query->where('status', static::STATUS_PENDING)
             ->orWhere(fn (Builder $query) => $query->where('status', static::STATUS_FAILED)
                 ->whereNotNull('payload->claimed')
-                ->where('created_at', '>=', \Carbon\Carbon::now()->subDays(30))));
+                ->where(fn (Builder $query) => $query
+                    ->whereIn('type', [static::TYPE_RECURRING, static::TYPE_CHARGE])
+                    ->orWhere('created_at', '>=', \Carbon\Carbon::now()->subDays(30)))));
+    }
+
+    /**
+     * Charges to a saved card that got no reply at all, so that sending another
+     * could take the money twice. Any reply leaves an ID or a status.
+     */
+    public function scopeUnanswered(Builder $query): void
+    {
+        $query->where('status', static::STATUS_PENDING)
+            ->whereIn('type', [static::TYPE_RECURRING, static::TYPE_CHARGE])
+            ->whereNull('fiuu_id')
+            ->whereNull('payload->status');
     }
 
     public function scopePaid(Builder $query): void
@@ -184,7 +199,10 @@ class Transaction extends Model
             'fiuu_id' => $payload['tranID'] ?? $this->fiuu_id,
             'channel' => $payload['channel'] ?? $this->channel,
             'error_code' => $payload['error_code'] ?? $this->error_code,
-            'error_description' => $reason ?: ($payload['error_desc'] ?? $this->error_description),
+            // The sender's words must not pass for the two the package looks for.
+            'error_description' => $reason ?: (isset($payload['error_desc'])
+                ? preg_replace('/^(?=Voided\.|Fiuu took )/', 'Fiuu: ', (string) $payload['error_desc'])
+                : $this->error_description),
             // Merged, so the swap_from marker charge() stored survives until
             // recordFailedPayment() reads it.
             'payload' => array_merge($this->payload ?? [], $payload),
@@ -253,6 +271,13 @@ class Transaction extends Model
 
         return $this->getConnection()->transaction(function () use ($status, $payload, $card, $reason) {
             $fresh = $this->newQuery()->lockForUpdate()->find($this->getKey());
+
+            // Without a payload it is the application that decides, so whatever
+            // Fiuu reported and never confirmed is dealt with.
+            if ($status === static::STATUS_FAILED && ! $payload && isset($fresh?->payload['claimed'])) {
+                $fresh->payload = Arr::except($fresh->payload, 'claimed') ?: null;
+                $fresh->save();
+            }
 
             if (! $fresh || $fresh->status === $status || $fresh->paid()) {
                 return false;
@@ -784,13 +809,14 @@ class Transaction extends Model
         $code = $result['StatCode'] ?? null;
         $retried = $reversal && ! $reversal->wasRecentlyCreated;
 
-        // 22 is a duplicate request: Fiuu took the one whose answer was lost.
-        if ($code === '00' || ($retried && $code === '22')) {
+        // 22 is a duplicate request: Fiuu has reversed this payment already,
+        // because of an answer that was lost or in the merchant portal.
+        if (in_array($code, ['00', '22'], true)) {
             $this->recordVoid($result, $reversal);
-        } elseif ($reversal && $code !== null && (! $retried || in_array($code, ['14', '15', '17'], true))) {
+        } elseif ($reversal && $code !== null && (! $retried || in_array($code, ['13', '14', '15', '17'], true))) {
             // No code is no answer. On a retry most refusals could mean the
-            // first try went through. Too late, settlement day and no such
-            // payment cannot.
+            // first try went through. Not refundable, too late, settlement day
+            // and no such payment cannot.
             $reversal->delete();
             $this->syncRefundedAmount();
         }
@@ -829,20 +855,28 @@ class Transaction extends Model
                 return null;
             }
 
-            $reversal = $this->refunds()->create([
-                ...$this->only($this->owner()->getForeignKeyName(), 'subscription_id'),
-                'order_id' => Cashier::orderId($this->owner ?? $this, 'rev'),
-                'type' => static::TYPE_REFUND,
-                'status' => static::STATUS_PENDING,
-                'amount' => $this->refundable(),
-                'currency' => $this->currency,
-                'payload' => ['reversal' => true],
-            ]);
+            $reversal = $this->newReversal();
 
             $this->syncRefundedAmount();
 
             return $reversal;
         });
+    }
+
+    protected function newReversal(): self
+    {
+        /** @var self $reversal */
+        $reversal = $this->refunds()->create([
+            ...$this->only($this->owner()->getForeignKeyName(), 'subscription_id'),
+            'order_id' => Cashier::orderId($this->owner ?? $this, 'rev'),
+            'type' => static::TYPE_REFUND,
+            'status' => static::STATUS_PENDING,
+            'amount' => $this->refundable(),
+            'currency' => $this->currency,
+            'payload' => ['reversal' => true],
+        ]);
+
+        return $reversal;
     }
 
     /**
@@ -862,6 +896,11 @@ class Transaction extends Model
             $fresh = $this->newQuery()->lockForUpdate()->findOrFail($this->getKey());
 
             $this->setRawAttributes($fresh->getAttributes(), true);
+
+            // Still pending when it was voided, and confirmed as paid since.
+            if (! $reversal && $this->paid() && ! $this->authorized() && $this->refundable()) {
+                $reversal = $this->newReversal();
+            }
 
             $reversal?->forceFill([
                 'status' => static::STATUS_PAID,
@@ -935,7 +974,13 @@ class Transaction extends Model
             && (! empty($result['error_code']) || ($result['Status'] ?? null) === '11');
 
         if ($accepted) {
-            $refund->forceFill(['fiuu_id' => $result['RefundID'] ?? null, 'payload' => $result])->save();
+            // refundStatus() may have given it up as lost while it was sent again.
+            $refund->refresh();
+            $refund->forceFill([
+                'status' => $refund->failed() ? static::STATUS_PENDING : $refund->status,
+                'fiuu_id' => $result['RefundID'] ?? null,
+                'payload' => $result,
+            ])->save();
         } elseif ($refused) {
             $refund->markAsFailed($result, $result['error_desc'] ?? 'Fiuu refused the refund.');
         } else {
