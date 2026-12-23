@@ -260,11 +260,18 @@ A notification that says a payment was made is not taken at its word. Cashier
 looks the transaction up at Fiuu first, and takes the amount, the currency and
 the card from that answer. Until Fiuu says yes, the payment stays pending and
 the notification is not acknowledged, so Fiuu sends it again; after that
-`cashier:renew` keeps asking. A sale that Fiuu only holds, which a customer can
-bring about by editing the payment request, stays pending too.
+`cashier:renew` keeps asking, for up to 30 days if the payment had already been
+recorded as failed. A sale that Fiuu only holds, which a customer can bring
+about by editing the payment request, stays pending until Fiuu takes or releases
+the money.
 
-This is one extra request per payment, to `q_by_tid.php` on the API host. Allow
-it through your firewall, and ask Fiuu for the request limit on your account.
+This is one extra request per payment, to `q_by_tid.php` on the API host, and a
+second to `q_by_oid.php` when a card was saved and the first answer lacks it.
+**Ask Fiuu for the request limit on your account.** Its documentation allows 30
+`q_by_tid` and 10 `q_by_oid` requests a second in one place, and one query every
+5 seconds in another, and says it blocks IP addresses that ask too often. While
+you are blocked, payments stay pending. A smaller `--limit` on `cashier:renew`
+spreads renewals out.
 
 ### Scheduling renewals
 
@@ -825,7 +832,7 @@ $invoice = $user->invoiceFor('Annual conference ticket', 5000);
 | `SubscriptionCanceled` | A subscription was canceled. |
 | `SubscriptionResumed` | A canceled subscription was resumed within its grace period. |
 
-Payment and subscription events fire inside the database transaction that settles the payment. A listener that throws rolls the settlement back, and Fiuu's retry or the next `cashier:renew` applies it again (for a [late payment](#late-payments), only Fiuu's retry does), so make fulfilment listeners `ShouldQueue` rather than doing slow or non-repeatable work inline. Give them `public $afterCommit = true;` (or set `after_commit` on the queue connection), or a worker may pick the job up before the settlement commits, or even after it rolls back.
+Payment and subscription events fire inside the database transaction that settles the payment. A listener that throws rolls the settlement back, and Fiuu's retry or the next `cashier:renew` applies it again, so make fulfilment listeners `ShouldQueue` rather than doing slow or non-repeatable work inline. Give them `public $afterCommit = true;` (or set `after_commit` on the queue connection), or a worker may pick the job up before the settlement commits, or even after it rolls back.
 
 ```php
 use OcGlobalTech\CashierFiuu\Events\PaymentFailed;
@@ -846,8 +853,9 @@ A renewal still pays for the period it was meant for, so the customer is not
 charged again, and `$event->renewed` is true. If the subscription has ended
 since, it stays ended, and the period paid for becomes its grace period.
 
-For anything else `$event->renewed` is false: a first payment, a plan change, or
-a renewal whose retry was paid already. No subscription starts or moves and no
+For anything else `$event->renewed` is false: a first payment, a plan change, a
+renewal whose retry was paid already, or one of an ended subscription that the
+customer has replaced. No subscription starts or moves and no
 card is stored. **Listen for it: you hold money for something not delivered.**
 Refund it, or deliver after all:
 
@@ -1082,7 +1090,8 @@ FIUU_SANDBOX_CARD_API_URL=
 - A successful payment is looked up at Fiuu before it is recorded, and its card
   comes from that answer rather than from `extraP`. See
   [Every payment is confirmed](#every-payment-is-confirmed). A test that posts a
-  signed notification itself has to fake that lookup; `Cashier::fake()` does.
+  signed notification itself has to fake that lookup, or send it with
+  `Cashier::fake()->notify()`, `settle()` or `fail()`.
 - Customers can have several saved cards, in a new `fiuu_payment_methods` table.
   Publish the migrations again and migrate: it copies the card each customer has
   now. See [Payment methods](#payment-methods).
@@ -1129,6 +1138,9 @@ FIUU_SANDBOX_CARD_API_URL=
   confirms the charge. The period it paid for becomes the grace period.
 - A renewal for a deleted customer is recorded as failed instead of charging the
   card the subscription still holds.
+- `charge()` on a subscription that has ended brings it back, with a new period
+  from the day it is paid. During the grace period it extends that period.
+- A refused `charge()` before the billing date leaves the subscription as it is.
 - `quantity()` and `updateQuantity()` throw for anything below 1. A subscription
   that already has such a quantity fails its renewals and lapses.
 - `subscription()` returns a valid subscription before a newer one that is not.

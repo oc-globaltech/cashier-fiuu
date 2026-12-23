@@ -1068,7 +1068,7 @@ class SettlementTest extends TestCase
 
     public function test_a_notification_cannot_smuggle_in_a_plan_to_restore(): void
     {
-        $subscription = $this->subscription(['next_billing_at' => now()->addWeek()]);
+        $subscription = $this->subscription();
         $renewal = $this->pendingRenewal($subscription);
 
         $this->notify($renewal, '11', ['swap_from' => ['plan' => 'enterprise', 'amount' => 101]])->assertOk();

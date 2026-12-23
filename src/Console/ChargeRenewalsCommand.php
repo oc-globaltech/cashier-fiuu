@@ -154,7 +154,7 @@ class ChargeRenewalsCommand extends Command
             ->limit((int) $this->option('limit'))
             ->get()
             ->each(function (Transaction $transaction) {
-                if (! $this->reconcile($transaction)) {
+                if (! $this->reconcile($transaction) || isset($transaction->fresh()?->payload['claimed'])) {
                     $transaction->newQuery()->whereKey($transaction->getKey())->touch();
 
                     return;
@@ -173,6 +173,8 @@ class ChargeRenewalsCommand extends Command
     {
         $query->whereNotIn('type', [Transaction::TYPE_REFUND, Transaction::TYPE_RECURRING, Transaction::TYPE_CHARGE])
             ->whereNull('fiuu_id')
+            // Fiuu says somebody paid, so its silence later proves nothing.
+            ->whereNull('payload->claimed')
             ->where('created_at', '<=', Carbon::now()->subMinutes((int) config('cashier-fiuu.abandon_after', 1440)));
     }
 
@@ -207,7 +209,12 @@ class ChargeRenewalsCommand extends Command
         // cannot fill the batch on every run.
         foreach ([true, false] as $refunds) {
             (new $model)->newQuery()
-                ->pending()
+                ->where(fn (Builder $query) => $query->pending()->orWhere(
+                    // Recorded as failed, but Fiuu has said since that it was paid.
+                    fn (Builder $query) => $query->failed()
+                        ->whereNotNull('payload->claimed')
+                        ->where('created_at', '>=', Carbon::now()->subDays(30))
+                ))
                 ->where('type', $refunds ? '=' : '!=', Transaction::TYPE_REFUND)
                 // Asked about above. In both passes, rows could take turns in
                 // such a way that some never reach the write-off.

@@ -271,9 +271,21 @@ parameters:
 			path: src/Transaction.php
 
 		-
+			message: '#^Access to an undefined property OcGlobalTech\\CashierFiuu\\Transaction\:\:\$subscription_id\.$#'
+			identifier: property.notFound
+			count: 1
+			path: src/Transaction.php
+
+		-
 			message: '#^Call to an undefined method Illuminate\\Database\\Eloquent\\Model\:\:recordFailedPayment\(\)\.$#'
 			identifier: method.notFound
 			count: 2
+			path: src/Transaction.php
+
+		-
+			message: '#^Call to an undefined method Illuminate\\Database\\Eloquent\\Model\:\:subscription\(\)\.$#'
+			identifier: method.notFound
+			count: 1
 			path: src/Transaction.php
 
 		-

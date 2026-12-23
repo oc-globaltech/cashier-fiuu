@@ -621,7 +621,7 @@ class Subscription extends Model
             }
 
             // Charging a subscription that already ended is asking for it back.
-            if (! $renewal && $this->canceled()) {
+            if (! $renewal && $this->ended()) {
                 $payload['revive'] = true;
             }
 
@@ -706,6 +706,12 @@ class Subscription extends Model
      */
     protected function failCharge(Transaction $transaction, array $result, string $reason): Transaction
     {
+        // Said by Fiuu before the card was tried. A bank may use the same words
+        // for a refusal, which arrives by notification.
+        if (preg_match('/busy|checksum|merchant/i', $reason)) {
+            $transaction->payload = ['turned_away' => true] + ($transaction->payload ?? []);
+        }
+
         $transaction->markAsFailed($result, $reason);
 
         $this->recordFailedPayment($transaction);
@@ -785,14 +791,16 @@ class Subscription extends Model
         }
 
         // A charge written off and then confirmed after all took the money,
-        // so the subscription it ended comes back. A cancellation still in
-        // its grace period is the customer's own and stands.
+        // so the subscription it ended comes back, from today. A cancellation
+        // still in its grace period is the customer's own and stands.
+        $ended = $this->ended();
+
         $this->forceFill([
             'fiuu_status' => static::STATUS_ACTIVE,
-            'ends_at' => $this->ended() ? null : $this->ends_at,
+            'ends_at' => $ended ? null : $this->ends_at,
         ])->save();
 
-        $this->advanceBillingPeriod();
+        $this->advanceBillingPeriod($ended ? Carbon::now() : null);
 
         event(new Events\SubscriptionRenewed($this, $transaction));
         event(new Events\SubscriptionPaymentSucceeded($this, $transaction));
@@ -840,6 +848,14 @@ class Subscription extends Model
             return $this;
         }
 
+        // The period is paid for: the charge was made early, or was the retry
+        // of one that turned out to be paid.
+        if ($this->next_billing_at?->isFuture()) {
+            event(new Events\SubscriptionPaymentFailed($this, $transaction));
+
+            return $this;
+        }
+
         if ($this->consecutiveFailures() >= (int) config('cashier-fiuu.max_retries', 3)) {
             $this->cancelNow();
 
@@ -878,7 +894,7 @@ class Subscription extends Model
             ->when($paidAt, fn ($query) => $query->where('created_at', '>', $paidAt))
             ->get()
             ->reject(fn (Transaction $transaction) => isset($transaction->payload['swap_from'])
-                || preg_match('/busy|checksum|merchant/i', (string) $transaction->error_description))
+                || isset($transaction->payload['turned_away']))
             ->count();
     }
 

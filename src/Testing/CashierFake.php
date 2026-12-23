@@ -262,6 +262,7 @@ class CashierFake
                 'OrderID' => $notice['orderid'],
                 'Currency' => $notice['currency'],
                 'Channel' => $notice['channel'],
+                'StatName' => $notice['StatName'] ?? 'captured',
             ] + (array) json_decode((string) ($notice['extraP'] ?? ''), true) : []);
         }
 

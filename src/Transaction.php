@@ -169,7 +169,7 @@ class Transaction extends Model
             // Merged, so the swap_from marker charge() stored survives until
             // recordFailedPayment() reads it. An incoming one is never trusted:
             // webhook fields outside the signature are the sender's to choose.
-            'payload' => array_merge($this->payload ?? [], Arr::except($payload, 'swap_from')),
+            'payload' => array_merge($this->payload ?? [], Arr::except($payload, ['swap_from', 'revive', 'reversal', 'claimed', 'turned_away'])),
         ])->save();
 
         return $this;
@@ -213,6 +213,12 @@ class Transaction extends Model
             $this->setRawAttributes($fresh->getAttributes(), true);
             $this->unsetRelations();
 
+            // Two payments settling at once must not both move the same date,
+            // and a cancellation must not be half overwritten.
+            if ($this->subscription_id) {
+                $this->setRelation('subscription', $this->subscription()->lockForUpdate()->first());
+            }
+
             // Fiuu released the money, so an old notice must not bring it back.
             // A new payment on the same order has an ID of its own.
             if ($this->failed() && $this->error_description === static::VOIDED
@@ -238,6 +244,12 @@ class Transaction extends Model
                 $subscription = $this->subscriptionStillOwed();
 
                 $this->markAsPaid($payload);
+
+                // The failure moved the date on by the retry wait, which is not
+                // part of what this payment was for.
+                if ($subscription?->pastDue() && $subscription->next_billing_at?->gt($this->created_at)) {
+                    $subscription->next_billing_at = $this->created_at;
+                }
 
                 // A subscription that ended stays ended: only the customer may
                 // have it charged again. They keep the period they paid for.
@@ -355,7 +367,15 @@ class Transaction extends Model
         /** @var Subscription|null $subscription */
         $subscription = $this->subscription;
 
-        $paidSince = $subscription?->transactions()
+        if (! $subscription
+            // A first payment: its failure ended a subscription that never began.
+            || ($subscription->canceled() && ! $subscription->hasBegun($this))
+            // The customer has subscribed again since.
+            || ($subscription->ended() && $subscription->owner?->subscription($subscription->type)?->valid())) {
+            return null;
+        }
+
+        $paidSince = $subscription->transactions()
             ->paid()
             ->where('type', '!=', static::TYPE_REFUND)
             ->where('created_at', '>', $this->created_at)
@@ -377,27 +397,43 @@ class Transaction extends Model
     {
         $status = static::statusFor((string) ($payload['status'] ?? ''));
 
-        // Holds a card token that is not covered by the signature.
+        // Holds a card token that is not covered by the signature, so it only
+        // says whether there is one to ask Fiuu for.
+        $tokenized = str_contains(json_encode($payload['extraP'] ?? '') ?: '', 'token');
         unset($payload['extraP']);
 
-        $card = [];
-
-        if ($status === static::STATUS_PAID) {
+        if ($status !== static::STATUS_PAID) {
+            $settled = $this->settle($status, $payload);
+        } else {
+            $transactionId = (string) ($payload['tranID'] ?? '');
             $fresh = $this->fresh();
 
-            // Fiuu reports one payment up to three times over.
-            if ($fresh?->paid() && $fresh->fiuu_id === (string) ($payload['tranID'] ?? '')) {
+            // Fiuu reports one payment up to three times over, and the customer
+            // can post their copy as often as they like.
+            if ($fresh && $fresh->fiuu_id === $transactionId
+                && ($fresh->paid() || ($fresh->failed() && str_starts_with((string) $fresh->error_description, 'Fiuu took ')))) {
                 return false;
             }
 
-            $card = $this->confirm($payload);
+            try {
+                $card = $this->confirm($payload);
 
-            foreach (['amount' => 'Amount', 'currency' => 'Currency', 'channel' => 'Channel'] as $field => $answer) {
-                $payload[$field] = ($card[$answer] ?? null) ?: ($payload[$field] ?? null);
+                if ($tokenized) {
+                    $card = $this->withCard($card);
+                }
+
+                foreach (['amount' => 'Amount', 'currency' => 'Currency', 'channel' => 'Channel'] as $field => $answer) {
+                    $payload[$field] = ($card[$answer] ?? null) ?: ($payload[$field] ?? null);
+                }
+
+                $settled = $this->settle($status, $payload, $card);
+            } catch (\Throwable $e) {
+                // Fiuu gives up after a few tries. cashier:renew does not.
+                rescue(fn () => $this->claim($transactionId));
+
+                throw $e;
             }
         }
-
-        $settled = $this->settle($status, $payload, $card);
 
         if (! $settled) {
             $this->reportAfterPaid($status, $payload);
@@ -439,6 +475,64 @@ class Transaction extends Model
         }
 
         return $result;
+    }
+
+    /**
+     * Remember, or with null forget, the payment Fiuu says was made for this
+     * order while it is not settled. Such a row is not written off, and is asked
+     * about by that ID, even if it was recorded as failed.
+     */
+    protected function claim(?string $transactionId): void
+    {
+        $this->getConnection()->transaction(function () use ($transactionId) {
+            $fresh = $this->newQuery()->lockForUpdate()->find($this->getKey());
+
+            if ($fresh && ! $fresh->paid() && ($fresh->payload['claimed'] ?? null) !== $transactionId) {
+                $fresh->forceFill(['payload' => array_filter(
+                    ['claimed' => $transactionId] + ($fresh->payload ?? []),
+                    fn ($value) => $value !== null
+                ) ?: null])->save();
+            }
+        });
+    }
+
+    /**
+     * Add the saved card to an answer about a transaction ID.
+     *
+     * Fiuu documents the card only in its answer about an order ID, so ask that
+     * too when the first answer lacks it.
+     *
+     * @param  array<string, mixed>  $result
+     * @return array<string, mixed>
+     */
+    protected function withCard(array $result): array
+    {
+        if (! empty($result['token']) || in_array($this->type, [static::TYPE_RECURRING, static::TYPE_CHARGE], true)) {
+            return $result;
+        }
+
+        $fiuu = app(Fiuu::class);
+
+        try {
+            $order = $fiuu->queryByOrderId((string) $this->order_id, (string) $result['Amount']);
+
+            if (! $fiuu->verifyRequery($order, true)
+                || (string) ($order['OrderID'] ?? '') !== (string) $this->order_id
+                || (string) ($order['TranID'] ?? '') !== (string) $result['TranID']) {
+                throw FiuuRequestFailed::unverifiable((string) $this->order_id);
+            }
+        } catch (FiuuRequestFailed $e) {
+            if ($e->getCode() >= 500 || in_array($e->getCode(), [408, 429], true)) {
+                throw $e;
+            }
+
+            // The payment itself was confirmed, so it counts without the card.
+            report($e);
+
+            return $result;
+        }
+
+        return array_merge($result, array_intersect_key($order, array_flip(['token', 'ccbrand', 'cclast4'])));
     }
 
     /**
@@ -551,7 +645,9 @@ class Transaction extends Model
         // 22 is a duplicate request: Fiuu took the one whose answer was lost.
         if ($code === '00' || ($retried && $code === '22')) {
             $this->recordVoid($result, $reversal);
-        } elseif ($reversal && ! $retried) {
+        } elseif ($reversal && (! $retried || in_array($code, ['14', '15', '17'], true))) {
+            // On a retry most refusals could mean the first try went through.
+            // Too late, settlement day and no such payment cannot.
             $reversal->delete();
             $this->syncRefundedAmount();
         }
@@ -854,7 +950,8 @@ class Transaction extends Model
 
         // A refused attempt leaves its ID on the row, but the customer may have
         // paid the same order with another card since, under a new ID.
-        $transactionId = ($this->failed() ? $this->paidAttempt() : null) ?? $this->fiuu_id;
+        $claimed = $this->payload['claimed'] ?? null;
+        $transactionId = $claimed ?? ($this->failed() ? $this->paidAttempt() : null) ?? $this->fiuu_id;
 
         // A payment that never reported back has no transaction ID, so the
         // order ID is the only handle we have left on it.
@@ -867,7 +964,7 @@ class Transaction extends Model
         // Signed, and about the payment that was asked for. The signature of a
         // transaction ID lookup leaves the order ID out, so it is only checked
         // when Fiuu sent one.
-        $matches = (string) ($result['OrderID'] ?? ($byOrderId ? '' : $this->order_id)) === (string) $this->order_id
+        $matches = (string) ($result['OrderID'] ?? ($byOrderId || $claimed ? '' : $this->order_id)) === (string) $this->order_id
             && ($byOrderId || (string) ($result['TranID'] ?? '') === (string) $transactionId);
 
         if (! $matches || ! $fiuu->verifyRequery($result, $byOrderId)) {
@@ -916,6 +1013,10 @@ class Transaction extends Model
             return false;
         }
 
+        if ($status === static::STATUS_PAID && ($this->payload['claimed'] ?? null)) {
+            $result = $this->withCard($result);
+        }
+
         $settled = $this->settle($status, $status === static::STATUS_FAILED ? [
             'error_code' => $result['ErrorCode'] ?? null,
             'error_desc' => $result['ErrorDesc'] ?? null,
@@ -926,6 +1027,14 @@ class Transaction extends Model
             'amount' => $result['Amount'] ?? null,
             'currency' => $result['Currency'] ?? null,
         ], $result);
+
+        // Paid but only held: keep the order open for as long as Fiuu does.
+        // Anything final has answered the question.
+        if ($status !== static::STATUS_PENDING) {
+            $this->claim(null);
+        } elseif (($result['StatCode'] ?? null) === '00' && ! empty($result['TranID'])) {
+            $this->claim((string) $result['TranID']);
+        }
 
         if (! $settled) {
             $this->reportAfterPaid($status, $result);
