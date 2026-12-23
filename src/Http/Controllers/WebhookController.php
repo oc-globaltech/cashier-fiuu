@@ -82,6 +82,8 @@ class WebhookController extends Controller
             return new Response('Invalid signature.', 403);
         }
 
+        $payload = $this->withoutToken($payload);
+
         WebhookReceived::dispatch($payload);
 
         if (Cashier::$notificationHandler) {
@@ -106,6 +108,27 @@ class WebhookController extends Controller
         $model = Cashier::$transactionModel;
 
         return (new $model)->where('order_id', $orderId)->first();
+    }
+
+    /**
+     * Take the card token out of a payload that events and handlers may log.
+     *
+     * It is not covered by the signature either: applyNotification() asks Fiuu
+     * for the real one, and only needs to see that there was one.
+     *
+     * @param  array<string, mixed>  $payload
+     * @return array<string, mixed>
+     */
+    protected function withoutToken(array $payload): array
+    {
+        $extra = $payload['extraP'] ?? null;
+        $fields = is_string($extra) ? json_decode($extra, true) : $extra;
+
+        if ($extra !== null && str_contains((string) json_encode($extra), 'token')) {
+            $payload['extraP'] = json_encode(['token' => '(hidden)'] + (is_array($fields) ? $fields : []));
+        }
+
+        return $payload;
     }
 
     /**

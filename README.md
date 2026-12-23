@@ -260,8 +260,7 @@ A notification that says a payment was made is not taken at its word. Cashier
 looks the transaction up at Fiuu first, and takes the amount, the currency and
 the card from that answer. Until Fiuu says yes, the payment stays pending and
 the notification is not acknowledged, so Fiuu sends it again; after that
-`cashier:renew` keeps asking, for up to 30 days if the payment had already been
-recorded as failed. A sale that Fiuu only holds, which a customer can bring
+`cashier:renew` keeps asking for up to 30 days. A sale that Fiuu only holds, which a customer can bring
 about by editing the payment request, stays pending until Fiuu takes or releases
 the money.
 
@@ -405,7 +404,8 @@ The token itself is left out of `toArray()` and JSON. It is all it takes to
 charge the card through your merchant account, so keep it out of pages and logs.
 
 The methods that take a card accept its ID or a `PaymentMethod`, and throw
-`InvalidPaymentMethod` for a card that is not this customer's.
+`InvalidPaymentMethod` for a card that is not this customer's. Always go through
+the customer: `PaymentMethod::find($id)` and route model binding find anybody's.
 
 ### Adding a payment method
 
@@ -417,7 +417,7 @@ If Fiuu already holds a card for the customer, save it by its token:
 $user->addPaymentMethod($token);
 ```
 
-This asks Fiuu's Token API for the customer's cards, and throws `InvalidPaymentMethod` for a token it does not list. Fiuu enables that API on request. The card does not become the default.
+This asks Fiuu's Token API for the customer's cards, and throws `InvalidPaymentMethod` for a token it does not list. Fiuu enables that API on request. The card does not become the default. Fiuu may go by the name, email and phone on the customer, so only take a token from somebody who has verified those.
 
 ### Deleting a payment method
 
@@ -429,7 +429,7 @@ $user->deletePaymentMethod($id);   // only stop charging it here
 
 Without an argument the first and last remove the default card. When a customer asks you to remove their card, use `revokePaymentMethod()`: `deletePaymentMethod()` leaves the token valid at Fiuu.
 
-A removed card is taken off the customer and their subscriptions at once, whatever Fiuu answers. If Fiuu could not withdraw it, `cashier:renew` tries again once a day. A card another customer has saved too is only withdrawn when the last of them removes it.
+A removed card is taken off the customer and their subscriptions at once, whatever Fiuu answers. If Fiuu could not withdraw it, `cashier:renew` tries again once a day. Its row stays, marked as removed, so a payment made before the removal does not bring the card back when Fiuu confirms it. A card another customer has saved too is only withdrawn when the last of them removes it.
 
 Removing the default card does not promote another one. Subscriptions then fail their next renewal and lapse after `FIUU_MAX_RETRIES`, unless you call `updateDefaultPaymentMethod()` or a new card is stored.
 
@@ -1113,15 +1113,18 @@ FIUU_SANDBOX_CARD_API_URL=
   signed notification itself has to fake that lookup, or send it with
   `Cashier::fake()->notify()`, `settle()` or `fail()`.
 - Customers can have several saved cards, in a new `fiuu_payment_methods` table.
-  Publish the migrations again and migrate: it copies the card each customer has
-  now. See [Payment methods](#payment-methods).
+  Publish the migrations again and migrate in the same deploy: it copies the
+  card each customer has now. Until then payments are recorded and renewed, but
+  a customer cannot list or remove a card. See [Payment methods](#payment-methods).
 - `PaymentMethod` is a model. `owner()` is its relation, so use `$method->owner`,
   and `toArray()` returns `id`, `brand` and `last_four`, without the token.
 - The card token is hidden from the JSON of customers and subscriptions, and
   `payload` from that of transactions.
 - `revokePaymentMethod()` removes the card here even if Fiuu cannot be reached,
   where it used to throw and leave the card in use.
-- `$transaction->payload` no longer holds `extraP`, nor do the payment events.
+- `$transaction->payload` and the payment events no longer hold `extraP`. In the
+  webhook events, and in what `handleNotificationsUsing()` receives, the token in
+  it reads `(hidden)`. Take the card from the customer once the payment is settled.
 - A payment confirmed after it was recorded as failed fires `PaymentPaidLate`,
   not `PaymentSucceeded`, and no longer starts or revives its subscription. A
   renewal still counts, and sets `$event->renewed`: do not refund that one. See

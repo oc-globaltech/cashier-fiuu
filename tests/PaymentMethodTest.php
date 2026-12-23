@@ -155,7 +155,8 @@ class PaymentMethodTest extends TestCase
         Http::assertSent(fn ($request) => $request['action'] === 'DELETE_TOKEN' && $request['token'] === 'tok_b');
         $this->assertNull($user->fresh()->fiuu_token);
         $this->assertNull($subscription->fresh()->fiuu_token);
-        $this->assertSame(['tok_a'], PaymentMethod::pluck('token')->all());
+        $this->assertSame(['tok_a'], $user->paymentMethods()->map->token()->all());
+        $this->assertNotNull(PaymentMethod::where('token', 'tok_b')->sole()->withdrawn_at);
 
         $this->artisan('cashier:renew')->assertSuccessful();
         Http::assertNotSent(fn ($request) => str_contains($request->url(), 'Recurring'));
@@ -202,8 +203,10 @@ class PaymentMethodTest extends TestCase
         $up = true;
         $this->artisan('cashier:renew')->assertSuccessful();
 
+        // Done: not asked about again.
+        $this->travel(2)->days();
+        $this->artisan('cashier:renew')->assertSuccessful();
         $this->assertSame(2, $asked);
-        $this->assertSame(0, PaymentMethod::count());
     }
 
     /**
@@ -247,6 +250,129 @@ class PaymentMethodTest extends TestCase
         $this->travel(5)->minutes();
         $this->payWith($user, 'tok_a');
         $this->assertCount(1, $user->paymentMethods());
+    }
+
+    public function test_no_way_of_removing_a_card_lets_an_older_payment_bring_it_back(): void
+    {
+        Http::fake(['*' => Http::response(['status' => true])]);
+
+        foreach (['deletePaymentMethod', 'revokePaymentMethod'] as $i => $remove) {
+            $user = $this->createUser(['email' => "{$i}@example.com"]);
+            $this->payWith($user, 'tok_'.$i);
+            $subscription = $this->subscribed($user);
+            $before = $user->checkout(2900)->transaction();
+
+            $user->{$remove}();
+            $this->payWith($user, 'tok_'.$i, '4242', $before);
+
+            $this->assertTrue($before->paid());
+            $this->assertNull($user->fiuu_token, $remove);
+            $this->assertNull($subscription->fresh()->fiuu_token, $remove);
+        }
+    }
+
+    public function test_a_removed_card_stays_off_a_customer_the_webhook_cannot_see(): void
+    {
+        Http::fake(['*' => Http::response('', 503)]);
+
+        $user = $this->createUser();
+        $before = $user->newSubscription('default', 'pro')->price(2900)->monthly()->checkout()->transaction();
+        $this->payWith($user, 'tok_a');
+        $user->revokePaymentMethod();
+
+        User::addGlobalScope('tenant', fn ($query) => $query->whereKey(0));
+
+        try {
+            $this->payWith($user->withoutGlobalScopes()->find($user->id)->setRelations([]), 'tok_a', '4242', $before);
+        } catch (\Illuminate\Database\Eloquent\ModelNotFoundException) {
+            // refresh() in the helper; the payment is settled by then.
+        } finally {
+            User::clearBootedModels();
+            \Illuminate\Database\Eloquent\Model::setAllGlobalScopes([]);
+        }
+
+        $this->assertTrue($before->refresh()->paid());
+        $this->assertNull($before->subscription->fiuu_token);
+        $this->assertNull($user->fresh()->fiuu_token);
+    }
+
+    /**
+     * Payments that store a card, and removals, take turns on the customer.
+     */
+    public function test_storing_and_removing_a_card_lock_the_customer_first(): void
+    {
+        if (! getenv('CASHIER_TEST_PGSQL_URL')) {
+            $this->markTestSkipped('Needs row locks, so Postgres.');
+        }
+
+        Http::fake(['*' => Http::response(['status' => true])]);
+        $user = $this->createUser();
+        $payment = $user->newSubscription('default', 'pro')->price(2900)->monthly()->checkout()->transaction();
+
+        $locked = [];
+        DB::listen(function ($query) use (&$locked) {
+            if (preg_match('/from "(\w+)".* for update$/', $query->sql, $match)) {
+                $locked[] = $match[1];
+            }
+        });
+
+        $this->payWith($user, 'tok_a', '4242', $payment);
+        $this->assertSame(['transactions', 'users', 'subscriptions'], array_slice($locked, 0, 3));
+
+        $locked = [];
+        $user->revokePaymentMethod();
+        $this->assertSame(['users'], $locked);
+    }
+
+    public function test_a_removal_happens_completely_or_not_at_all(): void
+    {
+        $user = $this->createUser();
+        $this->payWith($user, 'tok_a');
+
+        PaymentMethod::saving(fn () => throw new \LogicException('Stopped half way.'));
+
+        try {
+            $user->revokePaymentMethod();
+            $this->fail('The removal should have stopped.');
+        } catch (\LogicException) {
+        } finally {
+            PaymentMethod::flushEventListeners();
+        }
+
+        $this->assertSame('tok_a', $user->fresh()->fiuu_token);
+        $this->assertCount(1, $user->paymentMethods());
+    }
+
+    public function test_the_token_stays_out_of_the_log_and_of_webhook_events(): void
+    {
+        $seen = [];
+        \Illuminate\Support\Facades\Event::listen(function (\OcGlobalTech\CashierFiuu\Events\WebhookReceived $event) use (&$seen) {
+            $seen[] = json_encode($event->payload);
+        });
+        \Illuminate\Support\Facades\Event::listen(\Illuminate\Log\Events\MessageLogged::class, function ($event) use (&$seen) {
+            $seen[] = $event->message.($event->context['exception'] ?? '');
+        });
+
+        Schema::drop('fiuu_payment_methods');
+        $user = $this->createUser();
+        $transaction = $user->checkout(2900)->transaction();
+        $payload = ['nbcb' => '1', 'tranID' => '77001', 'orderid' => $transaction->order_id, 'status' => '00', 'domain' => 'ACME',
+            'amount' => '29.00', 'currency' => 'MYR', 'appcode' => 'A1', 'paydate' => '2026-01-01 12:00:00',
+            'extraP' => '{"token":"tok_secret_0123456789","ccbrand":"Visa"}'];
+        $payload['skey'] = app(Fiuu::class)->notificationSkey($payload, 'secret');
+        $this->fiuuPosts('cashier.notify', $payload)->assertOk();
+
+        $this->assertSame('tok_secret_0123456789', $user->fresh()->fiuu_token);
+        $this->assertCount(2, $seen);
+        $this->assertStringContainsString('Has the fiuu_payment_methods table been migrated?', implode($seen));
+        $this->assertStringNotContainsString('tok_secret_0123456789', implode($seen));
+
+        try {
+            $user->fresh()->revokePaymentMethod();
+            $this->fail('There is no table to read.');
+        } catch (\RuntimeException $e) {
+            $this->assertStringNotContainsString('tok_secret_0123456789', (string) $e);
+        }
     }
 
     public function test_a_payment_is_recorded_without_the_cards_table(): void

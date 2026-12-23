@@ -264,7 +264,7 @@ class ConfirmationTest extends TestCase
         foreach (range(1, 3) as $try) {
             $this->artisan('cashier:renew')->assertSuccessful();
             $this->notify($subscription->transactions()->pending()->sole(), '11', [
-                'error_desc' => 'MERCHANT NOT EXIST-REJECTED', 'turned_away' => '1',
+                'error_desc' => 'MERCHANT NOT EXIST-REJECTED', 'uncounted' => '1',
             ])->assertOk();
             $this->travel(25)->hours();
         }
@@ -323,7 +323,7 @@ class ConfirmationTest extends TestCase
     {
         config()->set('cashier-fiuu.retry_after', 7 * 1440);
 
-        $due = now()->startOfSecond();
+        $this->travelTo($due = now()->startOfSecond());
         $subscription = $this->paidSubscription(['next_billing_at' => $due]);
         $renewal = $this->pendingRenewal($subscription);
 
@@ -362,6 +362,77 @@ class ConfirmationTest extends TestCase
         DB::purge('second');
 
         $this->assertTrue($blocked, 'The subscription was open to a second settlement.');
+    }
+
+    public function test_a_claim_on_another_orders_payment_is_dropped(): void
+    {
+        $transaction = $this->createUser()->checkout(2900)->transaction();
+        $notice = $this->notice($transaction);
+
+        Http::fake(fn ($request) => Http::response($this->answer($request, $notice, isset($request['oID'])
+            ? ['StatCode' => '11', 'TranID' => '']
+            : ['OrderID' => 'another-order'])));
+
+        $this->fiuuPosts('cashier.notify', $notice, null)->assertServerError();
+        $this->assertSame('77001', $transaction->refresh()->payload['claimed']);
+
+        $this->travel(2)->days();
+        $this->artisan('cashier:renew')->assertSuccessful();
+        $this->assertTrue($transaction->refresh()->failed());
+    }
+
+    public function test_an_unconfirmed_claim_does_not_keep_an_order_open_for_ever(): void
+    {
+        Http::fake(['*' => Http::response(['error' => 'Too many requests'])]);
+        $transaction = $this->createUser()->checkout(2900)->transaction();
+        $this->fiuuPosts('cashier.notify', $this->notice($transaction), null)->assertServerError();
+
+        $this->travel(29)->days();
+        $this->artisan('cashier:renew');
+        $this->assertTrue($transaction->refresh()->pending());
+
+        $this->travel(2)->days();
+        $this->artisan('cashier:renew');
+        $this->assertTrue($transaction->refresh()->failed());
+    }
+
+    public function test_canceling_an_outdated_copy_keeps_the_period_just_paid_for(): void
+    {
+        $subscription = $this->paidSubscription();
+        $renewal = $this->pendingRenewal($subscription);
+
+        $outdated = Subscription::find($subscription->id);
+        $this->notify($renewal)->assertOk();
+        $outdated->cancel();
+
+        $this->assertTrue($subscription->refresh()->valid());
+        $this->assertTrue($subscription->next_billing_at->equalTo($subscription->ends_at));
+    }
+
+    public function test_refusals_for_a_period_paid_late_do_not_count_against_the_next(): void
+    {
+        $subscription = $this->paidSubscription();
+        $first = $this->pendingRenewal($subscription);
+        $this->notify($first, '11')->assertOk();
+
+        $this->travel(1)->days();
+        $this->notify($this->pendingRenewal($subscription, ['fiuu_id' => '77002']), '11')->assertOk();
+        $this->travel(1)->days();
+        $last = $this->pendingRenewal($subscription, ['fiuu_id' => '77003']);
+        $this->notify($first)->assertOk();
+        $this->notify($last, '11')->assertOk();
+
+        $this->assertSame(0, $subscription->consecutiveFailures());
+    }
+
+    public function test_a_payment_without_a_creation_date_still_settles(): void
+    {
+        $transaction = $this->createUser()->checkout(2900)->transaction();
+        DB::table('transactions')->update(['created_at' => null]);
+
+        $this->notify($transaction, '00', ['extraP' => '{"token":"tok_1"}'])->assertOk();
+        $this->assertTrue($transaction->refresh()->paid());
+        $this->assertSame('tok_1', $transaction->owner->fiuu_token);
     }
 
     public function test_a_late_first_payment_or_one_the_customer_replaced_is_not_a_renewal(): void

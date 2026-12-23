@@ -53,6 +53,7 @@ class ChargeRenewalsCommand extends Command
         try {
             PaymentMethod::query()
                 ->whereNotNull('revoked_at')
+                ->whereNull('withdrawn_at')
                 ->where('updated_at', '<=', Carbon::now()->subDay())
                 ->oldest('updated_at')
                 ->limit((int) $this->option('limit'))
@@ -154,7 +155,7 @@ class ChargeRenewalsCommand extends Command
             ->limit((int) $this->option('limit'))
             ->get()
             ->each(function (Transaction $transaction) {
-                if (! $this->reconcile($transaction) || isset($transaction->fresh()?->payload['claimed'])) {
+                if (! $this->reconcile($transaction) || $this->claimed($transaction)) {
                     $transaction->newQuery()->whereKey($transaction->getKey())->touch();
 
                     return;
@@ -169,12 +170,28 @@ class ChargeRenewalsCommand extends Command
             });
     }
 
+    /**
+     * How long Fiuu is asked about a payment it reported but does not confirm.
+     */
+    protected function claimsExpire(): Carbon
+    {
+        return Carbon::now()->subDays(30);
+    }
+
+    protected function claimed(Transaction $transaction): bool
+    {
+        $fresh = $transaction->fresh();
+
+        return isset($fresh?->payload['claimed']) && $fresh->created_at?->gte($this->claimsExpire());
+    }
+
     protected function abandoned(Builder $query): void
     {
         $query->whereNotIn('type', [Transaction::TYPE_REFUND, Transaction::TYPE_RECURRING, Transaction::TYPE_CHARGE])
             ->whereNull('fiuu_id')
             // Fiuu says somebody paid, so its silence later proves nothing.
-            ->whereNull('payload->claimed')
+            ->where(fn (Builder $query) => $query->whereNull('payload->claimed')
+                ->orWhere('created_at', '<', $this->claimsExpire()))
             ->where('created_at', '<=', Carbon::now()->subMinutes((int) config('cashier-fiuu.abandon_after', 1440)));
     }
 
@@ -213,7 +230,7 @@ class ChargeRenewalsCommand extends Command
                     // Recorded as failed, but Fiuu has said since that it was paid.
                     fn (Builder $query) => $query->failed()
                         ->whereNotNull('payload->claimed')
-                        ->where('created_at', '>=', Carbon::now()->subDays(30))
+                        ->where('created_at', '>=', $this->claimsExpire())
                 ))
                 ->where('type', $refunds ? '=' : '!=', Transaction::TYPE_REFUND)
                 // Asked about above. In both passes, rows could take turns in

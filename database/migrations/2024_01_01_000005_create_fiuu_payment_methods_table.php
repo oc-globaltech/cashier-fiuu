@@ -19,7 +19,10 @@ return new class extends Migration
             $table->string('token')->index();
             $table->string('brand')->nullable();
             $table->string('last_four', 4)->nullable();
+            // A removed card keeps its row, or a payment from before the removal
+            // would bring it back when it is confirmed.
             $table->timestamp('revoked_at')->nullable();
+            $table->timestamp('withdrawn_at')->nullable();
             $table->timestamps();
 
             $table->unique([$owner, 'token']);

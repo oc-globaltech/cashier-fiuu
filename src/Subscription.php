@@ -494,35 +494,44 @@ class Subscription extends Model
      */
     public function cancel(): static
     {
-        // Nothing was paid for, so there is no period to run out. A grace
-        // period here would let resume() activate a subscription never paid,
-        // or give back the access a refused renewal took away.
-        if ($this->incomplete() || (Cashier::$deactivatePastDue && $this->pastDue())) {
-            return $this->cancelNow();
-        }
-
-        $endsAt = $this->onTrial() ? $this->trial_ends_at : ($this->next_billing_at ?: Carbon::now());
-
-        $this->forceFill([
-            'fiuu_status' => static::STATUS_CANCELED,
-            'ends_at' => $endsAt,
-        ])->save();
-
-        event(new Events\SubscriptionCanceled($this));
-
-        return $this;
+        return $this->cancelWhen(fn () => $this->onTrial() ? $this->trial_ends_at : ($this->next_billing_at ?: Carbon::now()));
     }
 
     public function cancelAt(DateTimeInterface $endsAt): static
     {
-        if ($this->incomplete() || (Cashier::$deactivatePastDue && $this->pastDue())) {
+        return $this->cancelWhen(fn () => Carbon::instance($endsAt));
+    }
+
+    /**
+     * @param  callable(): DateTimeInterface  $endsAt
+     */
+    protected function cancelWhen(callable $endsAt): static
+    {
+        // On the row as it is now: a renewal confirmed since this copy was
+        // loaded has moved the end of the period that was paid for.
+        $unpaid = $this->getConnection()->transaction(function () use ($endsAt) {
+            if ($fresh = $this->newQueryWithoutScopes()->lockForUpdate()->find($this->getKey())) {
+                $this->setRawAttributes($fresh->getAttributes(), true);
+            }
+
+            // Nothing was paid for, so there is no period to run out. A grace
+            // period here would let resume() activate a subscription never paid,
+            // or give back the access a refused renewal took away.
+            if ($this->incomplete() || (Cashier::$deactivatePastDue && $this->pastDue())) {
+                return true;
+            }
+
+            $this->forceFill([
+                'fiuu_status' => static::STATUS_CANCELED,
+                'ends_at' => $endsAt(),
+            ])->save();
+
+            return false;
+        });
+
+        if ($unpaid) {
             return $this->cancelNow();
         }
-
-        $this->forceFill([
-            'fiuu_status' => static::STATUS_CANCELED,
-            'ends_at' => Carbon::instance($endsAt),
-        ])->save();
 
         event(new Events\SubscriptionCanceled($this));
 
@@ -737,7 +746,7 @@ class Subscription extends Model
         // Said by Fiuu before the card was tried. A bank may use the same words
         // for a refusal, which arrives by notification.
         if (preg_match('/busy|checksum|merchant/i', $reason)) {
-            $transaction->payload = ['turned_away' => true] + ($transaction->payload ?? []);
+            $transaction->payload = ['uncounted' => true] + ($transaction->payload ?? []);
         }
 
         $transaction->markAsFailed($result, $reason);
@@ -879,6 +888,8 @@ class Subscription extends Model
         // The period is paid for: the charge was made early, or was the retry
         // of one that turned out to be paid.
         if ($this->next_billing_at?->isFuture()) {
+            $transaction->forceFill(['payload' => ['uncounted' => true] + ($transaction->payload ?? [])])->save();
+
             event(new Events\SubscriptionPaymentFailed($this, $transaction));
 
             return $this;
@@ -922,7 +933,7 @@ class Subscription extends Model
             ->when($paidAt, fn ($query) => $query->where('created_at', '>', $paidAt))
             ->get()
             ->reject(fn (Transaction $transaction) => isset($transaction->payload['swap_from'])
-                || isset($transaction->payload['turned_away']))
+                || isset($transaction->payload['uncounted']))
             ->count();
     }
 

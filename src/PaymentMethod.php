@@ -12,7 +12,8 @@ use Throwable;
  * @property string $token
  * @property string|null $brand
  * @property string|null $last_four
- * @property \Illuminate\Support\Carbon|null $revoked_at withdrawn by the customer, but not yet at Fiuu
+ * @property \Illuminate\Support\Carbon|null $revoked_at removed here
+ * @property \Illuminate\Support\Carbon|null $withdrawn_at nothing left to do at Fiuu
  */
 class PaymentMethod extends Model
 {
@@ -25,6 +26,7 @@ class PaymentMethod extends Model
 
     protected $casts = [
         'revoked_at' => 'datetime',
+        'withdrawn_at' => 'datetime',
     ];
 
     public function owner(): BelongsTo
@@ -68,7 +70,7 @@ class PaymentMethod extends Model
     }
 
     /**
-     * Withdraw a revoked card at Fiuu, and forget it once that worked.
+     * Withdraw a revoked card at Fiuu.
      *
      * Nothing here charges a revoked card, so a failure only means the token
      * still exists at Fiuu. cashier:renew tries again.
@@ -99,7 +101,7 @@ class PaymentMethod extends Model
 
         // TK05: Fiuu has no such token.
         filter_var($result['status'] ?? false, FILTER_VALIDATE_BOOLEAN) || ($result['error_code'] ?? null) === 'TK05'
-            ? $row->delete()
+            ? $row->update(['withdrawn_at' => now()])
             : $row->touch();
 
         return $result;

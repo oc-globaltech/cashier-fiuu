@@ -9,6 +9,7 @@ use Illuminate\Support\Collection;
 use OcGlobalTech\CashierFiuu\Exceptions\InvalidPaymentMethod;
 use OcGlobalTech\CashierFiuu\Fiuu;
 use OcGlobalTech\CashierFiuu\PaymentMethod;
+use RuntimeException;
 
 trait ManagesPaymentMethods
 {
@@ -38,10 +39,10 @@ trait ManagesPaymentMethods
         }
 
         /** @var PaymentMethod $method */
-        $method = $this->savedCards()->firstOrNew(['token' => $this->fiuu_token], [
+        $method = $this->cardQuery(fn () => $this->savedCards()->firstOrNew(['token' => $this->fiuu_token], [
             'brand' => $this->fiuu_card_brand,
             'last_four' => $this->fiuu_card_last_four,
-        ]);
+        ]));
 
         return $method->setRelation('owner', $this);
     }
@@ -80,7 +81,7 @@ trait ManagesPaymentMethods
      * The token is only taken if Fiuu lists it among the customer's own, so one
      * that came from a request cannot charge somebody else's card.
      */
-    public function addPaymentMethod(string $token): PaymentMethod
+    public function addPaymentMethod(#[\SensitiveParameter] string $token): PaymentMethod
     {
         $card = collect(app(Fiuu::class)->retrieveToken($this->fiuuBuyerDetails())['tokens'] ?? [])
             ->first(fn ($card) => is_array($card) && $token !== '' && ($card['token'] ?? null) === $token);
@@ -120,10 +121,10 @@ trait ManagesPaymentMethods
         $this->makeDefault(...$card);
 
         try {
-            // A savepoint: the payment this came with must be recorded even if
-            // the list of cards cannot be, and the card itself is stored above.
-            return $this->savedCards()->getRelated()->getConnection()->transaction(fn () => $this->saveCard(...$card));
-        } catch (QueryException $e) {
+            // The payment this came with must be recorded even if the list of
+            // cards cannot be, and the card itself is stored above.
+            return $this->saveCard(...$card);
+        } catch (RuntimeException $e) {
             report($e);
 
             return null;
@@ -133,14 +134,18 @@ trait ManagesPaymentMethods
     /**
      * Whether the customer removed this card after the given moment.
      */
-    public function revokedPaymentMethodSince(string $token, ?DateTimeInterface $since): bool
+    public function revokedPaymentMethodSince(#[\SensitiveParameter] string $token, ?DateTimeInterface $since): bool
     {
-        $removed = $this->savedCards()->where('token', $token)->where('revoked_at', '>', $since);
+        if ($since === null) {
+            return false;
+        }
+
+        $removed = $this->savedCards()->where('token', $token)->where('revoked_at', '>=', $since);
 
         try {
             // A savepoint, as an application may keep its cards elsewhere and
             // not have this table: its payments must be recorded all the same.
-            return $since !== null && $removed->getConnection()->transaction(fn () => $removed->exists());
+            return $removed->getConnection()->transaction(fn () => $removed->exists());
         } catch (QueryException) {
             return false;
         }
@@ -164,10 +169,7 @@ trait ManagesPaymentMethods
             return [];
         }
 
-        // Marked first: if anything after this fails, it is still withdrawn.
-        $method->forceFill(['revoked_at' => now()])->save();
-
-        $this->forgetCard($method->token());
+        $this->removeCard($method);
 
         return $method->withdraw();
     }
@@ -182,9 +184,7 @@ trait ManagesPaymentMethods
         $method = $method === null ? $this->defaultPaymentMethod() : $this->ownPaymentMethod($method);
 
         if ($method) {
-            $this->savedCards()->where('token', $method->token())->delete();
-
-            $this->forgetCard($method->token());
+            $this->removeCard($method, ['withdrawn_at' => now()]);
         }
     }
 
@@ -193,14 +193,49 @@ trait ManagesPaymentMethods
         return $this->hasMany(PaymentMethod::class, $this->getForeignKey());
     }
 
-    protected function saveCard(string $token, ?string $brand, ?string $lastFour): PaymentMethod
+    protected function saveCard(#[\SensitiveParameter] string $token, ?string $brand, ?string $lastFour): PaymentMethod
     {
         /** @var PaymentMethod $method */
-        $method = $this->savedCards()->updateOrCreate(['token' => $token], [
-            'brand' => $brand, 'last_four' => $lastFour, 'revoked_at' => null,
-        ]);
+        $method = $this->cardQuery(fn () => $this->savedCards()->updateOrCreate(['token' => $token], [
+            'brand' => $brand, 'last_four' => $lastFour, 'revoked_at' => null, 'withdrawn_at' => null,
+        ]));
 
         return $method->setRelation('owner', $this);
+    }
+
+    /**
+     * Take the card off everything that charges it and mark it removed, or neither.
+     *
+     * @param  array<string, mixed>  $attributes
+     */
+    protected function removeCard(PaymentMethod $method, array $attributes = []): void
+    {
+        $this->cardQuery(function () use ($method, $attributes) {
+            // A payment storing this card right now goes first, or waits.
+            $this->newQueryWithoutScopes()->whereKey($this->getKey())->lockForUpdate()->first();
+
+            $this->forgetCard((string) $method->token());
+
+            $method->forceFill(['revoked_at' => now(), 'withdrawn_at' => null, ...$attributes])->save();
+        });
+    }
+
+    /**
+     * Run queries that name a card token, and keep it out of the error: a
+     * QueryException spells out its bindings, and ends up in the log.
+     *
+     * @template TResult
+     *
+     * @param  callable(): TResult  $queries
+     * @return TResult
+     */
+    protected function cardQuery(callable $queries): mixed
+    {
+        try {
+            return $this->savedCards()->getRelated()->getConnection()->transaction($queries);
+        } catch (QueryException $e) {
+            throw new RuntimeException("The saved cards could not be read or written (SQLSTATE {$e->getCode()}). Has the fiuu_payment_methods table been migrated?");
+        }
     }
 
     /**
@@ -220,7 +255,7 @@ trait ManagesPaymentMethods
         return $this->findPaymentMethod($method) ?? throw InvalidPaymentMethod::notOwned($this);
     }
 
-    protected function makeDefault(string $token, ?string $brand, ?string $lastFour): void
+    protected function makeDefault(#[\SensitiveParameter] string $token, ?string $brand, ?string $lastFour): void
     {
         $this->forceFill([
             'fiuu_token' => $token,
@@ -236,7 +271,7 @@ trait ManagesPaymentMethods
     /**
      * Take a card off the customer and every subscription that charges it.
      */
-    protected function forgetCard(string $token): void
+    protected function forgetCard(#[\SensitiveParameter] string $token): void
     {
         $gone = ['fiuu_token' => null, 'fiuu_card_brand' => null, 'fiuu_card_last_four' => null];
 

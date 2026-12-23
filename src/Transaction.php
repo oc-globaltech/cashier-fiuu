@@ -169,7 +169,7 @@ class Transaction extends Model
             // Merged, so the swap_from marker charge() stored survives until
             // recordFailedPayment() reads it. An incoming one is never trusted:
             // webhook fields outside the signature are the sender's to choose.
-            'payload' => array_merge($this->payload ?? [], Arr::except($payload, ['swap_from', 'revive', 'reversal', 'claimed', 'turned_away'])),
+            'payload' => array_merge($this->payload ?? [], Arr::except($payload, ['swap_from', 'revive', 'reversal', 'claimed', 'uncounted'])),
         ])->save();
 
         return $this;
@@ -213,6 +213,12 @@ class Transaction extends Model
             $this->setRawAttributes($fresh->getAttributes(), true);
             $this->unsetRelations();
 
+            // Storing the card writes to the customer and then to all of their
+            // subscriptions, so two payments of theirs take turns here.
+            if (! empty($card['token'])) {
+                $this->lockedOwner();
+            }
+
             // Two payments settling at once must not both move the same date,
             // and a cancellation must not be half overwritten.
             if ($this->subscription_id) {
@@ -244,6 +250,12 @@ class Transaction extends Model
                 $subscription = $this->subscriptionStillOwed();
 
                 $this->markAsPaid($payload);
+
+                // The refusals were for a period that is paid now.
+                $subscription?->transactions()->failed()->where('type', static::TYPE_RECURRING)->get()
+                    ->each(fn (self $refused) => $refused->forceFill([
+                        'payload' => ['uncounted' => true] + ($refused->payload ?? []),
+                    ])->save());
 
                 // The failure moved the date on by the retry wait, which is not
                 // part of what this payment was for.
@@ -922,19 +934,36 @@ class Transaction extends Model
             return;
         }
 
-        $owner = $this->owner;
+        $this->getConnection()->transaction(function () use ($card) {
+            $owner = $this->lockedOwner();
 
-        // Paid before the customer had the card removed, and reported after.
-        if ($owner && method_exists($owner, 'revokedPaymentMethodSince')
-            && $owner->revokedPaymentMethodSince((string) $card['token'], $this->created_at)) {
-            return;
-        }
+            // Paid before the customer had the card removed, and reported after.
+            if (! $owner || (method_exists($owner, 'revokedPaymentMethodSince')
+                && $owner->revokedPaymentMethodSince((string) $card['token'], $this->created_at))) {
+                return;
+            }
 
-        if ($owner && method_exists($owner, 'updateDefaultPaymentMethodFromExtraP')) {
-            $owner->updateDefaultPaymentMethodFromExtraP($card);
-        }
+            $this->setRelation('owner', $owner);
 
-        $this->subscription?->forceFill(['fiuu_token' => $card['token']])->save();
+            if (method_exists($owner, 'updateDefaultPaymentMethodFromExtraP')) {
+                $owner->updateDefaultPaymentMethodFromExtraP($card);
+            }
+
+            $this->subscription?->forceFill(['fiuu_token' => $card['token']])->save();
+        });
+    }
+
+    /**
+     * The customer, held until the transaction ends so that a card is not
+     * stored while it is being removed. Null once they are deleted.
+     *
+     * Looked up past global scopes: a webhook has no tenant or signed in user.
+     */
+    protected function lockedOwner(): ?Model
+    {
+        $owner = $this->owner()->withoutGlobalScopes()->lockForUpdate()->first();
+
+        return $owner && method_exists($owner, 'trashed') && $owner->trashed() ? null : $owner;
     }
 
     /**
@@ -966,6 +995,15 @@ class Transaction extends Model
         // when Fiuu sent one.
         $matches = (string) ($result['OrderID'] ?? ($byOrderId || $claimed ? '' : $this->order_id)) === (string) $this->order_id
             && ($byOrderId || (string) ($result['TranID'] ?? '') === (string) $transactionId);
+
+        // Fiuu says the payment it reported is another order's, so what became
+        // of this one is still open.
+        if ($claimed && ! $matches && isset($result['OrderID']) && $fiuu->verifyRequery($result)
+            && (string) ($result['TranID'] ?? '') === (string) $claimed) {
+            $this->claim(null);
+
+            return $this->refresh()->requery();
+        }
 
         if (! $matches || ! $fiuu->verifyRequery($result, $byOrderId)) {
             throw FiuuRequestFailed::unverifiable((string) $this->order_id);
